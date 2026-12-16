@@ -1,0 +1,4 @@
+cd "C:\Users\Vishal\Documents\Codex\2026-07-06\files-mentioned-by-the-user-you\SEE"
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+.\.venv\Scripts\Activate.ps1
+python main.py

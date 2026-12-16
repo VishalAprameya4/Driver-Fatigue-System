@@ -1,0 +1,102 @@
+{
+  "timestamp": "2026-07-06T17:44:00Z",
+  "trip_duration": 3847,
+  "driver_state": "WARNING",
+  "fatigue_score": 68,
+  "recommendation": "Take a Break Soon",
+  "questionnaire": {
+    "score": 14,
+    "level": "Moderate Sleepiness",
+    "last_updated": "2026-07-06T16:00:00Z"
+  },
+  "camera": {
+    "active": true,
+    "resolution": "1280x720",
+    "fps": 30,
+    "brightness": 142,
+    "blur_score": 87.4,
+    "face_quality": 91.2
+  },
+  "driver": {
+    "present": true,
+    "eyes_open": true,
+    "looking_forward": false,
+    "eye_rub": false,
+    "yawning": true,
+    "long_blink": false,
+    "microsleep": false,
+    "looking_away": true,
+    "head_nod": false,
+    "continuous_eye_closure": false
+  },
+  "metrics": {
+    "ear": 0.284,
+    "mar": 0.512,
+    "blink_rate": 24.7,
+    "perclos": 0.182,
+    "yawn_count": 7,
+    "head_yaw": -12.4,
+    "head_pitch": -8.1,
+    "head_roll": 3.2,
+    "brightness": 142,
+    "blur_score": 87.4,
+    "face_quality": 91.2,
+    "trip_duration": 3847
+  },
+  "esp32": {
+    "connected": false,
+    "mpu_active": false,
+    "acceleration_x": 0.0,
+    "acceleration_y": 0.0,
+    "acceleration_z": 0.0,
+    "gyro_x": 0.0,
+    "gyro_y": 0.0,
+    "gyro_z": 0.0
+  },
+  "active_alerts": [
+    {
+      "id": "alert_001",
+      "type": "WARNING",
+      "message": "Yawning detected — fatigue building",
+      "timestamp": "2026-07-06T17:43:50Z"
+    },
+    {
+      "id": "alert_002",
+      "type": "WARNING",
+      "message": "Driver looking away from road",
+      "timestamp": "2026-07-06T17:43:55Z"
+    }
+  ],
+  "decision_factors": [
+    { "factor": "PERCLOS", "value": 0.182, "weight": 0.35, "contribution": 24 },
+    { "factor": "Blink Rate", "value": 24.7, "weight": 0.25, "contribution": 18 },
+    { "factor": "Yawn Count", "value": 7, "weight": 0.20, "contribution": 14 },
+    { "factor": "Head Pose", "value": -12.4, "weight": 0.10, "contribution": 8 },
+    { "factor": "MAR", "value": 0.512, "weight": 0.10, "contribution": 4 }
+  ],
+  "timeline": [
+    { "time": "17:30", "event": "Trip started", "type": "INFO" },
+    { "time": "17:35", "event": "First yawn detected", "type": "SUSPICIOUS" },
+    { "time": "17:38", "event": "Blink rate elevated", "type": "SUSPICIOUS" },
+    { "time": "17:41", "event": "PERCLOS threshold crossed", "type": "WARNING" },
+    { "time": "17:43", "event": "Driver looking away", "type": "WARNING" },
+    { "time": "17:44", "event": "Repeated yawning", "type": "WARNING" }
+  ],
+  "fatigue_history": [
+    { "time": "17:30", "score": 12 },
+    { "time": "17:31", "score": 14 },
+    { "time": "17:32", "score": 18 },
+    { "time": "17:33", "score": 22 },
+    { "time": "17:34", "score": 20 },
+    { "time": "17:35", "score": 28 },
+    { "time": "17:36", "score": 35 },
+    { "time": "17:37", "score": 38 },
+    { "time": "17:38", "score": 42 },
+    { "time": "17:39", "score": 40 },
+    { "time": "17:40", "score": 48 },
+    { "time": "17:41", "score": 55 },
+    { "time": "17:42", "score": 58 },
+    { "time": "17:43", "score": 63 },
+    { "time": "17:44", "score": 68 }
+  ]
+}

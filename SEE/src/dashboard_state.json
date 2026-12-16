@@ -1,0 +1,348 @@
+{
+  "timestamp": 1783271291.5958335,
+  "frame_quality": {
+    "brightness": 157.72986653645833,
+    "blur_score": 394.14057883690725,
+    "usable": true
+  },
+  "features": {
+    "ear": 0.317,
+    "mar": 0.106,
+    "yaw": -24.6,
+    "pitch": -176.4,
+    "roll": 173.1
+  },
+  "temporal": {
+    "perclos": 3.6,
+    "blink_rate_per_min": 8,
+    "is_microsleep": false,
+    "is_yawning": false,
+    "yawn_count_10min": 2,
+    "is_looking_away": false,
+    "is_drowsy_head_nod": false
+  },
+  "ir_presence": true,
+  "mpu_wobble_score": 10.0,
+  "fatigue_score": 11.9,
+  "state": "SAFE",
+  "contributing_factors": [],
+  "trip_duration_s": 52.2,
+  "alert_history": [
+    {
+      "timestamp": 1783271273.724715,
+      "state": "CRITICAL",
+      "factors": []
+    },
+    {
+      "timestamp": 1783271273.773221,
+      "state": "CRITICAL",
+      "factors": []
+    },
+    {
+      "timestamp": 1783271273.796051,
+      "state": "CRITICAL",
+      "factors": []
+    },
+    {
+      "timestamp": 1783271273.819385,
+      "state": "CRITICAL",
+      "factors": []
+    },
+    {
+      "timestamp": 1783271273.8720896,
+      "state": "CRITICAL",
+      "factors": []
+    },
+    {
+      "timestamp": 1783271273.8907363,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271273.9148424,
+      "state": "CRITICAL",
+      "factors": []
+    },
+    {
+      "timestamp": 1783271273.937696,
+      "state": "CRITICAL",
+      "factors": []
+    },
+    {
+      "timestamp": 1783271273.964739,
+      "state": "CRITICAL",
+      "factors": []
+    },
+    {
+      "timestamp": 1783271274.0307012,
+      "state": "CRITICAL",
+      "factors": []
+    },
+    {
+      "timestamp": 1783271274.0467017,
+      "state": "CRITICAL",
+      "factors": []
+    },
+    {
+      "timestamp": 1783271274.0755298,
+      "state": "CRITICAL",
+      "factors": []
+    },
+    {
+      "timestamp": 1783271274.1235442,
+      "state": "CRITICAL",
+      "factors": []
+    },
+    {
+      "timestamp": 1783271274.173671,
+      "state": "CRITICAL",
+      "factors": []
+    },
+    {
+      "timestamp": 1783271274.1866777,
+      "state": "CRITICAL",
+      "factors": []
+    },
+    {
+      "timestamp": 1783271274.220491,
+      "state": "CRITICAL",
+      "factors": []
+    },
+    {
+      "timestamp": 1783271274.269189,
+      "state": "CRITICAL",
+      "factors": []
+    },
+    {
+      "timestamp": 1783271274.2954519,
+      "state": "CRITICAL",
+      "factors": []
+    },
+    {
+      "timestamp": 1783271274.3152666,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271274.3415143,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271274.3823376,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271274.4316175,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271274.4502883,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271274.476154,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271274.5246322,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271274.5725932,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271274.5900018,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271274.618691,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271274.6378431,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271274.6666622,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271274.7339725,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271274.759479,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271274.7794511,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271274.8295958,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271274.8532817,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271274.8755105,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271274.9238203,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271274.945305,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271274.9711761,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271275.020829,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271275.0413473,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271275.083659,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271275.1348128,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271275.1508129,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271275.18032,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271275.2299473,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271275.2419543,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271275.275315,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271275.2899566,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    },
+    {
+      "timestamp": 1783271275.3240755,
+      "state": "CRITICAL",
+      "factors": [
+        "head_nod=100"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,79 @@
+import { useEffect, useRef } from 'react'
+
+export function useVoiceAlerts(data, muted) {
+  const prevRiskRef = useRef(null)
+  const prevModeRef = useRef(null)
+  const prevSosRef = useRef(null)
+  const prevRecoveryRef = useRef(null)
+  const lastSpokenAtRef = useRef(0)
+
+  useEffect(() => {
+    if (muted && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel()
+      return
+    }
+    if (!data || muted || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      return
+    }
+
+    const speak = (text, priority = false) => {
+      const now = Date.now()
+      if (!priority && now - lastSpokenAtRef.current < 3500) return
+      lastSpokenAtRef.current = now
+      try {
+        if (priority) window.speechSynthesis.cancel()
+        const u = new SpeechSynthesisUtterance(text)
+        u.rate = 1.04
+        u.pitch = 1.0
+        window.speechSynthesis.speak(u)
+      } catch {
+        // ignore speech synthesis restrictions
+      }
+    }
+
+    const risk = data.driver_state
+    const mode = data.vehicle?.control_mode
+    const sos = data.emergency?.state
+    const rec = data.recovery?.phase
+
+    if (risk !== prevRiskRef.current) {
+      if (risk === 'CAUTION') {
+        speak('Caution. Early fatigue indicators detected. Stay alert.')
+      } else if (risk === 'WARNING') {
+        speak('Warning. Elevated driver fatigue. Speed reduction and lane keeping assist engaged.', true)
+      } else if (risk === 'DEGRADED') {
+        speak('System notice. Sensor fault detected. Operating in degraded safety mode.')
+      } else if (risk === 'SAFE' && mode === 'MANUAL' && prevRiskRef.current && prevRiskRef.current !== 'NO_DRIVER') {
+        window.speechSynthesis.cancel()
+      }
+      prevRiskRef.current = risk
+    }
+
+    if (mode !== prevModeRef.current) {
+      if (mode === 'SAFE_PARK_SCAN' || mode === 'SAFE_PARK_MERGE') {
+        speak('Critical drowsiness detected. Engaging hazard lights and autonomous roadside parking.', true)
+      } else if (mode === 'PARKED_SAFE') {
+        speak('Vehicle safely parked on the roadside shoulder.', true)
+      }
+      prevModeRef.current = mode
+    }
+
+    if (sos !== prevSosRef.current) {
+      if (sos === 'COUNTDOWN') {
+        speak('Emergency stop active. Driver unresponsive. Contacting emergency contact in ten seconds. Press cancel to abort.', true)
+      } else if (sos === 'DISPATCHED') {
+        speak('Emergency alert dispatched.', true)
+      } else if (sos === 'ABORTED' || sos === 'IDLE') {
+        window.speechSynthesis.cancel()
+      }
+      prevSosRef.current = sos
+    }
+
+    if (rec !== prevRecoveryRef.current) {
+      if (rec === 'AWAITING_ACK') {
+        speak('Alertness verified. Click Resume Manual Control to continue driving.', true)
+      }
+      prevRecoveryRef.current = rec
+    }
+  }, [data, muted])
+}

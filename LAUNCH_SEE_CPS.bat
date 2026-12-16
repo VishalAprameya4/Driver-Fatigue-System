@@ -1,0 +1,96 @@
+@echo off
+setlocal enableextensions
+cd /d "%~dp0"
+
+title SEE CPS Launcher
+echo ============================================================
+echo   SEE - Cyber-Physical Driver Safety System Launcher
+echo ============================================================
+echo.
+
+REM --- 1. Ensure Backend Python Virtual Environment ---
+if not exist "backend\.venv\Scripts\python.exe" (
+    echo [1/4] Creating Python virtual environment in backend\.venv...
+    where py >nul 2>&1
+    if %errorlevel%==0 (
+        py -3.11 -m venv "backend\.venv" 2>nul
+    )
+    if not exist "backend\.venv\Scripts\python.exe" (
+        if exist "%LOCALAPPDATA%\Programs\Python\Python311\python.exe" (
+            "%LOCALAPPDATA%\Programs\Python\Python311\python.exe" -m venv "backend\.venv"
+        ) else (
+            python -m venv "backend\.venv"
+        )
+    )
+    if not exist "backend\.venv\Scripts\python.exe" (
+        echo [ERROR] Could not create Python venv. Please install Python 3.11+.
+        pause
+        exit /b 1
+    )
+)
+
+"backend\.venv\Scripts\python.exe" -c "import fastapi, uvicorn, websockets, serial, cv2, mediapipe, numpy, requests; assert hasattr(mediapipe, 'solutions')" >nul 2>&1
+if errorlevel 1 (
+    echo [2/4] Installing backend Python dependencies...
+    "backend\.venv\Scripts\python.exe" -m pip install --upgrade pip
+    "backend\.venv\Scripts\python.exe" -m pip install -r "backend\requirements.txt"
+    if errorlevel 1 (
+        echo [ERROR] Backend dependency installation failed.
+        pause
+        exit /b 1
+    )
+) else (
+    echo [1/4] Backend environment ready.
+)
+
+REM --- 2. Ensure Frontend Node Modules (Windows native binaries) ---
+where npm >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] Node.js / npm not found in PATH. Please install Node.js 18+.
+    pause
+    exit /b 1
+)
+
+if not exist "frontend\node_modules\@esbuild\win32-x64" (
+    echo [2/4] Installing frontend dependencies for Windows...
+    pushd "frontend"
+    call npm install
+    if errorlevel 1 (
+        popd
+        echo [ERROR] Frontend npm install failed.
+        pause
+        exit /b 1
+    )
+    popd
+) else (
+    echo [2/4] Frontend dependencies ready.
+)
+
+REM --- 3. Launch Backend (FastAPI + CV + Arduino Serial) ---
+powershell -NoProfile -Command "try { $r = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8000/api/health' -TimeoutSec 1; if ($r.StatusCode -eq 200) { exit 0 } else { exit 1 } } catch { exit 1 }" >nul 2>&1
+if errorlevel 1 (
+    echo [3/4] Starting Backend Server on port 8000...
+    start "SEE CPS Backend" cmd /k "cd backend && .venv\Scripts\python.exe -m uvicorn server:app --host 0.0.0.0 --port 8000"
+) else (
+    echo [3/4] Backend already running on port 8000.
+)
+
+REM --- 4. Launch Frontend (Vite + React + Three.js) ---
+powershell -NoProfile -Command "try { $r = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:5173' -TimeoutSec 1; if ($r.StatusCode -eq 200) { exit 0 } else { exit 1 } } catch { exit 1 }" >nul 2>&1
+if errorlevel 1 (
+    echo [4/4] Starting Frontend Dashboard on port 5173...
+    start "SEE CPS Frontend" cmd /k "cd frontend && npm run dev"
+) else (
+    echo [4/4] Frontend already running on port 5173.
+)
+
+echo.
+echo Waiting for backend and dashboard to come online...
+powershell -NoProfile -Command "$deadline = (Get-Date).AddSeconds(60); while ((Get-Date) -lt $deadline) { $okB=$false; $okF=$false; try { if ((Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:8000/api/health' -TimeoutSec 1).StatusCode -eq 200) { $okB=$true } } catch {}; try { if ((Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:5173' -TimeoutSec 1).StatusCode -eq 200) { $okF=$true } } catch {}; if ($okB -and $okF) { exit 0 }; Start-Sleep -Milliseconds 600 }; exit 1"
+
+echo Opening SEE Dashboard in your default browser...
+start "" "http://localhost:5173"
+
+echo.
+echo System launched! Keep the Backend and Frontend windows open while running.
+timeout /t 4 >nul

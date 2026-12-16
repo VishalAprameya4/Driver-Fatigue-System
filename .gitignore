@@ -1,0 +1,19 @@
+# Python virtual environments & caches
+.venv/
+.venv-linux/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Node dependencies & build artifacts
+node_modules/
+dist/
+
+# Secrets & runtime logs
+.env
+backend/logs/
+*.jsonl
+
+# OS junk
+.DS_Store
+Thumbs.db
