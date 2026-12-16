@@ -61,8 +61,11 @@ class CpsOrchestrator:
             twilio_account_sid=settings.twilio_account_sid,
             twilio_auth_token=settings.twilio_auth_token,
             twilio_from_number=settings.twilio_from_number,
+            voice_provider=settings.sos_voice_provider,
+            exotel=settings.exotel_voice,
             emergency_contact_number=settings.emergency_contact_number,
             emergency_contact_name=settings.emergency_contact_name,
+            driver_phone_number=settings.driver_phone_number,
             driver_name=settings.driver_name,
             vehicle_id=settings.vehicle_id,
             fallback_location_label=settings.fallback_location_label,
@@ -174,7 +177,8 @@ class CpsOrchestrator:
 
         if action == "test_emergency_alert":
             res = self.emergency.send_test_alert()
-            self.blackbox.log_event("Manual SOS test dispatch executed", "WARNING")
+            if res["ok"]:
+                self.blackbox.log_event("Manual SOS test dispatch executed", "WARNING")
             return res
 
         if action == "spawn_traffic_scenario":
@@ -197,7 +201,10 @@ class CpsOrchestrator:
             return {"ok": True}
 
         if action == "update_emergency_config":
-            self.emergency.update_config(cmd.get("config", {}))
+            try:
+                self.emergency.update_config(cmd.get("config", {}))
+            except ValueError as exc:
+                return {"ok": False, "message": str(exc)}
             self.blackbox.log_event("Updated emergency communication settings", "INFO")
             return {"ok": True, "message": "Emergency configuration saved"}
 
@@ -362,6 +369,7 @@ class CpsOrchestrator:
                 fatigue_score=fusion_res.score,
                 vehicle_speed_kmh=veh_state.speed_kmh,
                 ts=t_start,
+                is_demo=self.demo_sleep_override,
             )
 
             # 9. Actuate Arduino Uno Physical Buzzer

@@ -60,9 +60,9 @@ export function useVoiceAlerts(data, muted) {
 
     if (sos !== prevSosRef.current) {
       if (sos === 'COUNTDOWN') {
-        speak('Emergency stop active. Driver unresponsive. Contacting emergency contact in ten seconds. Press cancel to abort.', true)
+        speak('Driver unresponsive. SOS in ten seconds. Press cancel to stop the alert.', true)
       } else if (sos === 'DISPATCHED') {
-        speak('Emergency alert dispatched.', true)
+        speak(/^(TEST|DEMO)-/.test(data.emergency?.incident_id || '') ? 'SOS test started.' : 'SOS activated.', true)
       } else if (sos === 'ABORTED' || sos === 'IDLE') {
         window.speechSynthesis.cancel()
       }

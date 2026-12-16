@@ -128,11 +128,15 @@ class BlackBoxRecorder:
                     self._append_timeline_locked("Vehicle safely parked on roadside shoulder", "CRITICAL")
             if self._prev_sos != sos:
                 transitions.append(f"SOS -> {sos}")
+                incident_id = payload["emergency"].get("incident_id") or ""
+                test_run = incident_id.startswith(("TEST-", "DEMO-"))
+                label = "Test SOS" if test_run else "Emergency SOS"
+                level = "INFO" if test_run else "CRITICAL"
                 if sos == "COUNTDOWN":
-                    self._append_timeline_locked("Emergency SOS 10s countdown started", "CRITICAL")
+                    self._append_timeline_locked(f"{label} countdown started", level)
                 elif sos == "DISPATCHED":
                     self.stats["sos_dispatches"] += 1
-                    self._append_timeline_locked("Emergency SOS dispatched (Sim 112 + Contact)", "CRITICAL")
+                    self._append_timeline_locked(f"{label} activated", level)
                 elif sos == "ABORTED":
                     self._append_timeline_locked("Emergency SOS aborted by driver", "INFO")
             if self._prev_recovery != rec_phase and payload["recovery"]["manual_release_pulse"]:

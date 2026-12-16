@@ -8,6 +8,7 @@ Loads optional overrides from backend/.env without requiring external packages.
 from dataclasses import dataclass, field
 from pathlib import Path
 import os
+from exotel_voice import ExotelVoice
 
 BACKEND_DIR = Path(__file__).resolve().parent
 LOGS_DIR = BACKEND_DIR / "logs"
@@ -80,8 +81,24 @@ class Settings:
     twilio_account_sid: str = os.getenv("TWILIO_ACCOUNT_SID", "")
     twilio_auth_token: str = os.getenv("TWILIO_AUTH_TOKEN", "")
     twilio_from_number: str = os.getenv("TWILIO_FROM_NUMBER", "")
+    sos_voice_provider: str = os.getenv("SOS_VOICE_PROVIDER", "twilio")
+    exotel_voice: ExotelVoice = field(default_factory=lambda: ExotelVoice(
+        account_sid=os.getenv("EXOTEL_ACCOUNT_SID", ""),
+        api_key=os.getenv("EXOTEL_API_KEY", ""),
+        api_token=os.getenv("EXOTEL_API_TOKEN", ""),
+        from_number=os.getenv("EXOTEL_FROM_NUMBER", ""),
+        region=os.getenv("EXOTEL_REGION", "mumbai"),
+        flow_id=os.getenv("EXOTEL_FLOW_ID", ""),
+        test_flow_id=os.getenv("EXOTEL_TEST_FLOW_ID", ""),
+        sms_trial=os.getenv("EXOTEL_SMS_TRIAL", "off"),
+        sms_sender=os.getenv("EXOTEL_SMS_SENDER", ""),
+        sms_entity_id=os.getenv("EXOTEL_SMS_ENTITY_ID", ""),
+        sms_template_id=os.getenv("EXOTEL_SMS_TEMPLATE_ID", ""),
+        sms_body=os.getenv("EXOTEL_SMS_BODY", ""),
+    ))
     emergency_contact_number: str = os.getenv("EMERGENCY_CONTACT_NUMBER", "")
     emergency_contact_name: str = os.getenv("EMERGENCY_CONTACT_NAME", "Emergency Contact")
+    driver_phone_number: str = os.getenv("DRIVER_PHONE_NUMBER", "")
     driver_name: str = os.getenv("SEE_DRIVER_NAME", "Driver #1")
     vehicle_id: str = os.getenv("SEE_VEHICLE_ID", "SEE-HIL-01")
     fallback_location_label: str = os.getenv("SEE_LOCATION_LABEL", "NH-48 Highway Corridor (Demo GPS)")

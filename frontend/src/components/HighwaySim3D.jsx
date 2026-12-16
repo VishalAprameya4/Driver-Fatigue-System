@@ -4,7 +4,7 @@ import { Environment, Lightformer, Sky } from '@react-three/drei'
 import * as THREE from 'three'
 import {
   AlertOctagon,
-  Camera,
+  Route,
   Compass,
   Gauge,
   Radio,
@@ -914,15 +914,15 @@ function SteeringWheelIcon({ angleDeg }) {
   return (
     <svg
       viewBox="0 0 64 64"
-      className="w-11 h-11 transition-transform duration-75"
+      aria-hidden="true"
       style={{ transform: `rotate(${angleDeg}deg)` }}
     >
-      <circle cx="32" cy="32" r="26" fill="none" stroke="#00D4FF" strokeWidth="5" />
-      <circle cx="32" cy="32" r="6" fill="#0F172A" stroke="#00FF87" strokeWidth="2.5" />
-      <line x1="6" y1="32" x2="26" y2="32" stroke="#94A3B8" strokeWidth="4" strokeLinecap="round" />
-      <line x1="38" y1="32" x2="58" y2="32" stroke="#94A3B8" strokeWidth="4" strokeLinecap="round" />
-      <line x1="32" y1="38" x2="32" y2="57" stroke="#94A3B8" strokeWidth="4" strokeLinecap="round" />
-      <rect x="29" y="3" width="6" height="6" rx="1" fill="#F59E0B" />
+      <circle cx="32" cy="32" r="26" fill="none" stroke="currentColor" strokeWidth="5" />
+      <circle cx="32" cy="32" r="6" fill="none" stroke="currentColor" strokeWidth="2.5" />
+      <line x1="6" y1="32" x2="26" y2="32" stroke="currentColor" strokeWidth="4" strokeLinecap="round" />
+      <line x1="38" y1="32" x2="58" y2="32" stroke="currentColor" strokeWidth="4" strokeLinecap="round" />
+      <line x1="32" y1="38" x2="32" y2="57" stroke="currentColor" strokeWidth="4" strokeLinecap="round" />
+      <rect x="29" y="3" width="6" height="6" rx="1" fill="currentColor" />
     </svg>
   )
 }
@@ -991,11 +991,29 @@ export default function HighwaySim3D({ data }) {
   const modeMeta = MODE_BADGE[mode] || MODE_BADGE.MANUAL
   const steerDeg = v.steering_wheel_deg || 0
   const mpuRoll = s.mpu_roll_deg || 0
-  const laneLabels = ['LANE 1 (FAST)', 'LANE 2 (CENTER)', 'LANE 3 (RIGHT)', 'EMERGENCY SHOULDER']
+  const laneLabels = ['Lane 1 · Fast', 'Lane 2 · Center', 'Lane 3 · Right', 'Emergency shoulder']
 
   return (
-    <div className="glass-card-bright relative overflow-hidden flex flex-col" style={{ height: '470px' }}>
-      <div className="flex-1 relative">
+    <section className="panel sim-panel" aria-labelledby="simulation-title">
+      <header className="panel-heading sim-heading">
+        <div className="panel-title">
+          <span className="panel-icon"><Route size={18} aria-hidden="true" /></span>
+          <h2 id="simulation-title">Highway simulation</h2>
+        </div>
+        <div className="view-picker" role="group" aria-label="Simulation camera angle">
+          {[
+            { id: 'chase', label: 'Chase' },
+            { id: 'hood', label: 'Hood' },
+            { id: 'top', label: 'Radar' },
+          ].map((cam) => (
+            <button key={cam.id} type="button" aria-pressed={viewMode === cam.id} onClick={() => setViewMode(cam.id)}>
+              {cam.label}
+            </button>
+          ))}
+        </div>
+      </header>
+
+      <div className="sim-viewport">
         <Canvas
           shadows
           camera={{ position: [0.5, 4.4, 9.8], fov: 50, near: 0.2, far: 300 }}
@@ -1004,129 +1022,51 @@ export default function HighwaySim3D({ data }) {
           <SceneWorld telemetryRef={telemetryRef} viewMode={viewMode} />
         </Canvas>
 
-        {/* Top-Left Control Mode & Safe-Park Status */}
-        <div className="absolute top-3 left-3 z-10 flex flex-col gap-2 max-w-[68%] pointer-events-none">
-          <div className="flex items-center gap-2 flex-wrap">
-            <div
-              className="px-3 py-1.5 rounded-lg border text-xs font-display font-bold tracking-wider flex items-center gap-2 backdrop-blur-md shadow-lg"
-              style={{
-                color: modeMeta.color,
-                background: modeMeta.bg,
-                borderColor: `${modeMeta.color}66`,
-              }}
-            >
-              {v.safe_park_active || v.parked_safely ? (
-                <AlertOctagon className="w-3.5 h-3.5 animate-pulse" />
-              ) : mode === 'MANUAL' ? (
-                <ShieldCheck className="w-3.5 h-3.5" />
-              ) : (
-                <ShieldAlert className="w-3.5 h-3.5" />
-              )}
-              <span>{modeMeta.label}</span>
+        <div className="sim-state">
+          <div className="sim-badges">
+            <div className="sim-mode" style={{ color: modeMeta.color, background: modeMeta.bg }}>
+              {v.safe_park_active || v.parked_safely ? <AlertOctagon size={15} /> :
+                mode === 'MANUAL' ? <ShieldCheck size={15} /> : <ShieldAlert size={15} />}
+              {modeMeta.label}
             </div>
-
-            {v.lka_active && (
-              <span className="px-2.5 py-1 rounded-md text-[10px] font-bold tracking-wider bg-slate-950/85 text-orange-300 border border-orange-400/60 shadow">
-                LKA ACTIVE
-              </span>
-            )}
-            {v.aeb_active && (
-              <span className="px-2.5 py-1 rounded-md text-[10px] font-bold tracking-wider bg-red-950/90 text-red-300 border border-red-400/70 animate-pulse shadow">
-                AEB COLLISION GUARD
-              </span>
-            )}
-            {v.hazard_lights && (
-              <span className="px-2.5 py-1 rounded-md text-[10px] font-bold tracking-wider bg-amber-950/90 text-amber-300 border border-amber-400/70 animate-pulse shadow">
-                HAZARDS ON
-              </span>
-            )}
+            {v.lka_active && <span className="sim-mode sim-mode-warning">LKA ACTIVE</span>}
+            {v.aeb_active && <span className="sim-mode sim-mode-danger">AEB COLLISION GUARD</span>}
+            {v.hazard_lights && <span className="sim-mode sim-mode-warning">HAZARDS ON</span>}
           </div>
-
-          {v.safe_park_status && (
-            <div className="px-3 py-1.5 rounded-lg bg-slate-950/85 border border-amber-400/60 text-xs text-amber-200 font-medium backdrop-blur-md shadow-lg">
-              {v.safe_park_status}
-            </div>
-          )}
+          {v.safe_park_status && <p className="sim-park-message">{v.safe_park_status}</p>}
         </div>
 
-        {/* Top-Right Camera Angle Switcher */}
-        <div className="absolute top-3 right-3 z-10 flex items-center gap-1 bg-slate-950/80 border border-cyan-500/30 rounded-lg p-1 backdrop-blur-md shadow-lg">
-          {[
-            { id: 'chase', label: 'Chase' },
-            { id: 'hood',  label: 'Hood'  },
-            { id: 'top',   label: 'Radar' },
-          ].map((cam) => (
-            <button
-              key={cam.id}
-              onClick={() => setViewMode(cam.id)}
-              className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors flex items-center gap-1 ${
-                viewMode === cam.id
-                  ? 'bg-cyan-500/30 text-cyan-200 border border-cyan-400/50'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <Camera className="w-3 h-3" />
-              {cam.label}
-            </button>
-          ))}
-        </div>
-
-        {/* Bottom-Left Speedometer & Steering HUD */}
-        <div className="absolute bottom-3 left-3 z-10 flex items-end gap-3 pointer-events-none">
-          <div className="px-3.5 py-2.5 rounded-xl bg-slate-950/85 border border-cyan-400/35 backdrop-blur-md flex items-center gap-3 shadow-lg">
-            <Gauge className="w-5 h-5 text-cyan-400" />
-            <div>
-              <div className="flex items-baseline gap-1">
-                <span className="font-display text-2xl font-bold text-white tabular-nums">
-                  {(v.speed_kmh ?? 0).toFixed(0)}
-                </span>
-                <span className="text-[10px] text-slate-400">km/h</span>
-              </div>
-              <div className="text-[10px] text-slate-300">
-                {laneLabels[v.current_lane ?? 1]} · {((v.distance_m ?? 0) / 1000).toFixed(2)} km
-              </div>
-            </div>
-          </div>
-
-          <div className="px-3 py-2 rounded-xl bg-slate-950/85 border border-cyan-400/35 backdrop-blur-md flex items-center gap-3 shadow-lg">
-            <SteeringWheelIcon angleDeg={steerDeg} />
-            <div className="text-xs">
-              <div className="text-[10px] uppercase tracking-wider text-slate-400 flex items-center gap-1">
-                <Compass className="w-3 h-3 text-cyan-400" />
-                <span>{s.virtual_steer_active ? 'Virtual Steer' : 'MPU6050 Steer'}</span>
-              </div>
-              <div className="metric-val font-bold text-cyan-300">
-                {steerDeg > 0 ? '+' : ''}{steerDeg.toFixed(0)}°
-              </div>
-              <div className="text-[10px] text-slate-400 metric-val">
-                IMU Roll: {mpuRoll > 0 ? '+' : ''}{mpuRoll.toFixed(1)}°
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Bottom-Right Radar & Clearance Readout */}
-        <div className="absolute bottom-3 right-3 z-10 px-3 py-2 rounded-xl bg-slate-950/85 border border-cyan-400/35 backdrop-blur-md text-[11px] pointer-events-none shadow-lg">
-          <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-cyan-400 mb-1 font-semibold">
-            <Radio className="w-3 h-3" />
-            <span>Proximity &amp; Merge Radar</span>
-          </div>
-          <div className="grid grid-cols-2 gap-x-4 gap-y-0.5 metric-val text-[11px]">
-            <span className="text-slate-400">Front Gap:</span>
-            <span className={(v.front_clearance_m ?? 120) < 25 ? 'text-red-400 font-bold' : 'text-emerald-400'}>
-              {(v.front_clearance_m ?? 120).toFixed(0)} m
-            </span>
-            <span className="text-slate-400">Right Lane:</span>
-            <span className={v.right_lane_clear ? 'text-emerald-400 font-semibold' : 'text-red-400 font-bold'}>
-              {v.right_lane_clear ? 'CLEAR' : 'YIELDING'}
-            </span>
-            <span className="text-slate-400">R-Fwd / R-Rear:</span>
-            <span className="text-slate-200">
-              {(v.right_front_clearance_m ?? 120).toFixed(0)}m / {(v.right_rear_clearance_m ?? 120).toFixed(0)}m
-            </span>
-          </div>
+        <div className="sim-speed">
+          <span className="metric-val">{(v.speed_kmh ?? 0).toFixed(0)}</span>
+          <span>km/h</span>
         </div>
       </div>
-    </div>
+
+      <dl className="sim-readouts">
+        <div>
+          <dt><Gauge size={14} aria-hidden="true" /> Lane &amp; distance</dt>
+          <dd>{laneLabels[v.current_lane ?? 1]}</dd>
+          <dd className="readout-detail metric-val">{((v.distance_m ?? 0) / 1000).toFixed(2)} km</dd>
+        </div>
+        <div>
+          <dt><SteeringWheelIcon angleDeg={steerDeg} /> {s.virtual_steer_active ? 'Virtual steer' : 'MPU6050 steer'}</dt>
+          <dd className="metric-val">{steerDeg > 0 ? '+' : ''}{steerDeg.toFixed(0)}°</dd>
+          <dd className="readout-detail metric-val">Roll {mpuRoll > 0 ? '+' : ''}{mpuRoll.toFixed(1)}°</dd>
+        </div>
+        <div>
+          <dt><Radio size={14} aria-hidden="true" /> Front gap</dt>
+          <dd className={`metric-val ${(v.front_clearance_m ?? 120) < 25 ? 'text-danger' : ''}`}>
+            {(v.front_clearance_m ?? 120).toFixed(0)} m
+          </dd>
+        </div>
+        <div>
+          <dt><Compass size={14} aria-hidden="true" /> Right lane</dt>
+          <dd className={v.right_lane_clear ? 'text-good' : 'text-danger'}>{v.right_lane_clear ? 'Clear' : 'Yielding'}</dd>
+          <dd className="readout-detail metric-val" title="Right-lane gaps, front and rear">
+            {(v.right_front_clearance_m ?? 120).toFixed(0)} / {(v.right_rear_clearance_m ?? 120).toFixed(0)} m
+          </dd>
+        </div>
+      </dl>
+    </section>
   )
 }

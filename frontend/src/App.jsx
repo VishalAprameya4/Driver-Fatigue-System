@@ -1,10 +1,10 @@
 import { useCallback, useRef, useState } from 'react'
-import { CheckCircle2, Info } from 'lucide-react'
+import { Activity, CheckCircle2, Info } from 'lucide-react'
 import { useTelemetrySocket } from './hooks/useTelemetrySocket'
 import { useVoiceAlerts } from './hooks/useVoiceAlerts'
 import Header from './components/Header'
 import HighwaySim3D from './components/HighwaySim3D'
-import CameraFeedPanel from './components/CameraFeedPanel'
+import CameraFeedPanel, { DriverBehaviour } from './components/CameraFeedPanel'
 import SimControlBar from './components/SimControlBar'
 import RecoveryBanner from './components/RecoveryBanner'
 import AlertBanner from './components/AlertBanner'
@@ -24,15 +24,14 @@ import {
 
 function ConnectingScreen() {
   return (
-    <div className="hud-bg min-h-screen flex flex-col items-center justify-center gap-4 p-6 text-center">
-      <div className="w-16 h-16 rounded-full border-2 border-cyan-400/40 border-t-cyan-400 animate-spin" />
-      <h2 className="font-display text-lg font-bold tracking-widest text-cyan-300">
-        INITIALIZING SEE CPS TELEMETRY
-      </h2>
-      <p className="text-xs text-text-secondary max-w-md">
-        Connecting to FastAPI WebSocket (<span className="metric-val text-cyan-300">/ws/telemetry</span>). Ensure the Python backend is running on port 8000.
-      </p>
-    </div>
+    <main className="connecting-screen">
+      <div className="panel connecting-card" role="status">
+        <div className="brand-mark"><Activity size={22} /></div>
+        <h1>Connecting to SEE CPS</h1>
+        <p>Waiting for the telemetry server on port <span className="metric-val">8000</span>.</p>
+        <div className="connection-spinner" aria-hidden="true" />
+      </div>
+    </main>
   )
 }
 
@@ -64,11 +63,12 @@ export default function App() {
   if (!data) return <ConnectingScreen />
 
   return (
-    <div className="hud-bg min-h-screen flex flex-col gap-3 p-3 md:p-4 max-w-[1680px] mx-auto">
+    <div className="dashboard-shell">
       {/* Global Action Confirmation Toast */}
       {toast && (
         <div
-          className={`fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl border shadow-2xl backdrop-blur-md flex items-center gap-2 text-xs font-medium ${
+          role="status"
+          className={`fixed bottom-5 inset-x-4 sm:left-auto sm:right-5 z-[60] px-4 py-2.5 rounded-xl border shadow-2xl backdrop-blur-md flex items-center gap-2 text-xs font-medium ${
             toast.ok
               ? 'bg-slate-950/95 border-emerald-400/50 text-emerald-200'
               : 'bg-slate-950/95 border-red-400/50 text-red-200'
@@ -76,12 +76,6 @@ export default function App() {
         >
           {toast.ok ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <Info className="w-4 h-4 text-red-400" />}
           <span>{toast.text}</span>
-        </div>
-      )}
-
-      {error && !wsConnected && (
-        <div className="px-3 py-1.5 rounded-lg bg-red-500/15 border border-red-400/40 text-xs text-red-200">
-          {error}
         </div>
       )}
 
@@ -102,56 +96,50 @@ export default function App() {
         }}
       />
 
-      <RecoveryBanner
-        recovery={data.recovery}
-        onAcknowledge={() => dispatchCommand({ action: 'acknowledge_recovery' })}
-      />
+      <main className="dashboard-main">
+        {error && !wsConnected && <p className="connection-error" role="status">{error}</p>}
+        <RecoveryBanner
+          recovery={data.recovery}
+          onAcknowledge={() => dispatchCommand({ action: 'acknowledge_recovery' })}
+        />
+        <AlertBanner alerts={data.active_alerts} />
 
-      <AlertBanner alerts={data.active_alerts} driverState={data.driver_state} />
+        <section id="overview" className="overview-grid" aria-label="Simulation overview">
+          <div className="dashboard-stack">
+            <HighwaySim3D data={data} />
+            <SimControlBar data={data} onSendCommand={dispatchCommand} />
+          </div>
+          <div className="dashboard-stack overview-monitor">
+            <CameraFeedPanel data={data} onSendCommand={dispatchCommand} />
+            <FatigueGauge score={data.fatigue_score} state={data.driver_state} />
+          </div>
+        </section>
 
-      {/* HERO SECTION: 3D Daylight Highway Digital Twin + Live Camera & Behaviour */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
-        <div className="xl:col-span-8 flex flex-col gap-3">
-          <HighwaySim3D data={data} />
-          <SimControlBar data={data} onSendCommand={dispatchCommand} />
-        </div>
-        <div className="xl:col-span-4">
-          <CameraFeedPanel data={data} onSendCommand={dispatchCommand} />
-        </div>
-      </div>
+        <section id="driver-signals" className="dashboard-section" aria-labelledby="driver-signals-title">
+          <h2 id="driver-signals-title">Driver signals</h2>
+          <div className="signals-grid">
+            <MetricsGrid data={data} />
+            <DriverBehaviour data={data} />
+            <SensorHealth data={data} />
+          </div>
+        </section>
 
-      {/* TELEMETRY & SENSOR HEALTH ROW */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-        <div className="lg:col-span-3">
-          <FatigueGauge score={data.fatigue_score} state={data.driver_state} />
-        </div>
-        <div className="lg:col-span-5">
-          <MetricsGrid data={data} />
-        </div>
-        <div className="lg:col-span-4">
-          <SensorHealth data={data} />
-        </div>
-      </div>
+        <section id="trip-activity" className="dashboard-section" aria-labelledby="trip-activity-title">
+          <h2 id="trip-activity-title">Trip activity</h2>
+          <div className="activity-grid">
+            <FatigueTrendChart history={data.fatigue_history} />
+            <EventTimeline timeline={data.timeline} />
+            <DecisionExplainer factors={data.contributing_factors} />
+          </div>
+        </section>
 
-      {/* ANALYTICS, DECISION EXPLAINER & BLACK-BOX TIMELINE */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-        <div className="lg:col-span-4">
-          <DecisionExplainer factors={data.contributing_factors} />
-        </div>
-        <div className="lg:col-span-4">
-          <FatigueTrendChart history={data.fatigue_history} />
-        </div>
-        <div className="lg:col-span-4">
-          <EventTimeline timeline={data.timeline} />
-        </div>
-      </div>
-
-      <footer className="flex flex-wrap items-center justify-between text-[10px] text-text-muted uppercase tracking-widest px-1 pt-1 pb-2">
-        <span>SEE · Cyber-Physical Driver Safety System (Arduino Uno + MPU6050 + IR + CV)</span>
-        <span className="metric-val">
-          Sync: {data.timestamp ? new Date(data.timestamp * 1000).toLocaleTimeString('en-IN', { hour12: false }) : '--'}
-        </span>
-      </footer>
+        <footer className="dashboard-footer">
+          <span>SEE · Cyber-Physical Driver Safety System</span>
+          <span className="metric-val">
+            Last sync {data.timestamp ? new Date(data.timestamp * 1000).toLocaleTimeString('en-IN', { hour12: false }) : '--'}
+          </span>
+        </footer>
+      </main>
 
       {/* Interactive Modals */}
       <CalibrationModal

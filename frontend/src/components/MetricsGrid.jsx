@@ -14,16 +14,16 @@ import {
 } from 'lucide-react'
 
 function statusColor(key, v) {
-  if (v == null) return '#94B3C8'
-  if (key === 'ear') return v < 0.19 ? '#EF4444' : v < 0.23 ? '#F97316' : '#00FF87'
-  if (key === 'mar') return v > 0.55 ? '#EF4444' : v > 0.42 ? '#F97316' : '#00FF87'
-  if (key === 'perclos') return v > 35 ? '#EF4444' : v > 15 ? '#F97316' : '#00FF87'
-  if (key === 'blink_duration_ms') return v > 450 ? '#EF4444' : v > 260 ? '#F97316' : '#00FF87'
-  if (key === 'yawn_count') return v >= 5 ? '#EF4444' : v >= 2 ? '#F59E0B' : '#00FF87'
-  if (key === 'eye_rub_count') return v >= 3 ? '#EF4444' : v >= 1 ? '#F59E0B' : '#00FF87'
-  if (key === 'microsleep_count') return v >= 1 ? '#EF4444' : '#00FF87'
-  if (key === 'face_quality') return v < 45 ? '#EF4444' : v < 65 ? '#F59E0B' : '#00FF87'
-  return '#00D4FF'
+  if (v == null) return '#64748b'
+  if (key === 'ear') return v < 0.19 ? '#b52d40' : v < 0.23 ? '#a9411b' : '#16826a'
+  if (key === 'mar') return v > 0.55 ? '#b52d40' : v > 0.42 ? '#a9411b' : '#16826a'
+  if (key === 'perclos') return v > 35 ? '#b52d40' : v > 15 ? '#a9411b' : '#16826a'
+  if (key === 'blink_duration_ms') return v > 450 ? '#b52d40' : v > 260 ? '#a9411b' : '#16826a'
+  if (key === 'yawn_count') return v >= 5 ? '#b52d40' : v >= 2 ? '#93610c' : '#16826a'
+  if (key === 'eye_rub_count') return v >= 3 ? '#b52d40' : v >= 1 ? '#93610c' : '#16826a'
+  if (key === 'microsleep_count') return v >= 1 ? '#b52d40' : '#16826a'
+  if (key === 'face_quality') return v < 45 ? '#b52d40' : v < 65 ? '#93610c' : '#16826a'
+  return '#365cc9'
 }
 
 export default function MetricsGrid({ data }) {
@@ -46,17 +46,13 @@ export default function MetricsGrid({ data }) {
   ]
 
   return (
-    <div className="glass-card p-4 h-full flex flex-col">
-      <div className="flex items-center justify-between mb-3">
-        <h3 className="text-[11px] font-semibold tracking-widest uppercase text-cyan-400">
-          Biometric &amp; IMU Telemetry
-        </h3>
-        <span className="text-[10px] metric-val text-text-muted">
-          EAR Thresh: {(data?.calibration?.ear_closed_threshold ?? 0.2).toFixed(3)}
-        </span>
-      </div>
+    <section className="panel data-panel" aria-labelledby="metrics-title">
+      <header className="data-heading">
+        <h3 id="metrics-title">Biometrics &amp; IMU</h3>
+        <span className="metric-val">EAR cutoff {(data?.calibration?.ear_closed_threshold ?? 0.2).toFixed(3)}</span>
+      </header>
 
-      <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 flex-1">
+      <div className="metrics-grid">
         {items.map((it) => {
           const Icon = it.icon
           const num = it.val != null ? Number(it.val) : null
@@ -66,25 +62,25 @@ export default function MetricsGrid({ data }) {
           return (
             <div
               key={it.key}
-              className="rounded-xl bg-white/[0.025] border border-white/[0.06] p-2.5 flex flex-col justify-between"
+              className="metric-tile"
             >
-              <div className="flex items-center gap-1.5 text-[10px] text-text-muted uppercase tracking-wider">
+              <div className="metric-label">
                 <Icon className="w-3 h-3 flex-shrink-0" style={{ color }} />
-                <span className="truncate">{it.label}</span>
+                <span>{it.label}</span>
               </div>
               <div className="my-1 flex items-baseline gap-1">
-                <span className="metric-val text-base font-bold tabular-nums" style={{ color }}>
+                <span className="metric-val metric-number">
                   {num != null ? it.fmt(num) : '--'}
                 </span>
-                {it.unit && <span className="text-[10px] text-text-muted">{it.unit}</span>}
+                {it.unit && <span className="metric-unit">{it.unit}</span>}
               </div>
-              <div className="h-1 rounded-full bg-white/10 overflow-hidden">
+              <div className="metric-track">
                 <div className="h-full rounded-full transition-all duration-200" style={{ width: `${pct}%`, background: color }} />
               </div>
             </div>
           )
         })}
       </div>
-    </div>
+    </section>
   )
 }

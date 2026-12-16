@@ -10,6 +10,7 @@ import types
 from unittest.mock import MagicMock, patch
 import cv2
 import numpy as np
+import pytest
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
@@ -18,6 +19,7 @@ if str(BACKEND_ROOT) not in sys.path:
 from blackbox import BlackBoxRecorder
 from calibration import DriverCalibrator
 from emergency import EmergencyManager, SosState
+from exotel_voice import ExotelVoice, TRIAL_SMS_BODY
 from fusion import DriverRiskState, FusionEngine, FusionInputs
 from hardware_serial import HardwareSerialManager
 from preprocessing import LightingNormalizer
@@ -37,6 +39,212 @@ class FakeLM:
         self.x = x
         self.y = y
         self.z = 0.0
+
+
+def test_sos_calls_both_recipients_and_reports_partial_failure():
+    emergency = EmergencyManager(
+        countdown_s=1,
+        twilio_account_sid="AC_mock",
+        twilio_auth_token="mock_token",
+        twilio_from_number="+15550001111",
+        emergency_contact_number="+15550002222",
+        driver_phone_number="+1 (555) 000-3333",
+    )
+
+    def post(url, **kwargs):
+        rejected = url.endswith("/Calls.json") and kwargs["data"]["To"] == "+15550002222"
+        return MagicMock(ok=not rejected, status_code=403 if rejected else 201)
+
+    with patch("emergency.threading.Thread") as workers, patch("emergency.requests.post", side_effect=post) as mocked:
+        inputs = dict(persistent_critical_s=10, parked_safely=True, driver_responsive=False,
+                      fatigue_score=90, vehicle_speed_kmh=0)
+        assert emergency.step(**inputs, ts=100).state == SosState.COUNTDOWN.value
+        workers.assert_not_called()
+        assert emergency.step(**inputs, ts=101).state == SosState.DISPATCHED.value
+        assert workers.call_count == 3
+        # Edits made after dispatch apply to the next incident.
+        emergency.update_config({"driver_phone_number": "+15550004444"})
+        for worker in workers.call_args_list:
+            worker.kwargs["target"](*worker.kwargs["args"])
+        state = emergency.step(**inputs, ts=102)
+
+    by_destination = {
+        (call.args[0].rsplit("/", 1)[-1], call.kwargs["data"]["To"]): call.kwargs["data"]
+        for call in mocked.call_args_list
+    }
+    assert set(by_destination) == {
+        ("Calls.json", "+15550002222"),
+        ("Calls.json", "+15550003333"),
+        ("Messages.json", "+15550002222"),
+    }
+    assert "unresponsive" in by_destination[("Calls.json", "+15550002222")]["Twiml"]
+    assert "check the dashboard" in by_destination[("Calls.json", "+15550003333")]["Twiml"]
+    assert state.contact_call_status == "FAILED (403)"
+    assert state.driver_call_status == "REQUESTED"
+    assert state.contact_sms_status == "REQUESTED"
+
+
+@pytest.mark.parametrize(("driver_number", "driver_status", "voice_destinations"), [
+    ("+1 (555) 000-2222", "SHARED_NUMBER", {"+15550002222"}),
+    ("112", "BLOCKED_PUBLIC_NUMBER", {"+15550002222"}),
+    ("+15550003333", "SENDING", {"+15550002222", "+15550003333"}),
+])
+def test_demo_sos_uses_test_messages_and_only_calls_valid_unique_numbers(
+    driver_number, driver_status, voice_destinations
+):
+    emergency = EmergencyManager(
+        countdown_s=1,
+        twilio_account_sid="AC_mock",
+        twilio_auth_token="mock_token",
+        twilio_from_number="+15550001111",
+        emergency_contact_number="+15550002222",
+        driver_phone_number=driver_number,
+    )
+    with patch("emergency.threading.Thread") as workers:
+        inputs = dict(persistent_critical_s=10, parked_safely=True, driver_responsive=False,
+                      fatigue_score=90, vehicle_speed_kmh=0)
+        assert emergency.step(**inputs, ts=100, is_demo=True).incident_id.startswith("DEMO-")
+        state = emergency.step(**inputs, ts=101)
+    assert state.driver_call_status == driver_status
+    messages = [worker.kwargs["args"][2] for worker in workers.call_args_list]
+    assert {data["To"] for data in messages if "Twiml" in data} == voice_destinations
+    assert all("test" in (data.get("Twiml") or data["Body"]).lower() for data in messages)
+    assert not emergency.send_test_alert()["ok"]
+
+
+def test_sos_config_masks_both_numbers_and_rejects_invalid_updates():
+    emergency = EmergencyManager(
+        twilio_account_sid="AC_mock",
+        twilio_auth_token="mock_token",
+        twilio_from_number="+15550001111",
+    )
+    emergency.update_config({"emergency_contact_number": "+15550002222", "driver_phone_number": "+15550003333"})
+    with pytest.raises(ValueError):
+        emergency.update_config({"driver_phone_number": "999", "emergency_contact_name": "Changed"})
+    safe = emergency.get_config_safe()
+    assert safe["driver_phone_masked"].endswith("3333")
+    assert safe["emergency_contact_masked"].endswith("2222")
+    assert safe["driver_call_configured"] and safe["contact_call_configured"]
+    assert safe["emergency_contact_name"] != "Changed"
+    assert "mock_token" not in str(safe)
+    emergency.update_config({"driver_phone_number": None})
+    assert not emergency.get_config_safe()["driver_call_configured"]
+
+
+@pytest.mark.parametrize(("is_test", "flow_id", "region", "api_host"), [
+    (False, "100", "mumbai", "api.in.exotel.com"),
+    (True, "200", "singapore", "api.exotel.com"),
+])
+def test_exotel_requests_two_calls_with_the_selected_greeting(is_test, flow_id, region, api_host):
+    emergency = EmergencyManager(
+        countdown_s=1,
+        voice_provider="exotel",
+        exotel=ExotelVoice("mock-account", "mock-key", "mock-token", "02255550101", region, "100", "200"),
+        twilio_account_sid="AC_mock",
+        twilio_auth_token="never-used",
+        twilio_from_number="+15550001111",
+        emergency_contact_number="+919000000101",
+        driver_phone_number="+919000000202",
+    )
+    inputs = dict(persistent_critical_s=10, parked_safely=True, driver_responsive=False,
+                  fatigue_score=90, vehicle_speed_kmh=0)
+    with patch("emergency.threading.Thread") as workers, patch("emergency.requests.post") as calls:
+        calls.return_value = MagicMock(status_code=200)
+        calls.return_value.json.return_value = {"Call": {"Sid": "mock-call"}}
+        if is_test:
+            assert emergency.send_test_alert()["ok"]
+        else:
+            emergency.step(**inputs, ts=100)
+            workers.assert_not_called()
+            emergency.step(**inputs, ts=101)
+        assert workers.call_count == 2
+        for worker in workers.call_args_list:
+            worker.kwargs["target"](*worker.kwargs["args"], **worker.kwargs["kwargs"])
+        state = emergency.step(**inputs, ts=102)
+
+    assert {call.kwargs["data"]["From"] for call in calls.call_args_list} == {"+919000000101", "+919000000202"}
+    for call in calls.call_args_list:
+        assert call.args[0] == f"https://{api_host}/v1/Accounts/mock-account/Calls/connect.json"
+        assert call.kwargs["auth"] == ("mock-key", "mock-token")
+        assert call.kwargs["allow_redirects"] is False
+        assert call.kwargs["data"]["CallerId"] == "02255550101"
+        assert call.kwargs["data"]["CallType"] == "trans"
+        assert call.kwargs["data"]["Url"].endswith(f"/exoml/start_voice/{flow_id}")
+        assert "To" not in call.kwargs["data"]
+    assert state.voice_provider == "exotel"
+    assert state.contact_call_status == state.driver_call_status == "REQUESTED"
+    assert not state.contact_sms_configured
+    safe = emergency.get_config_safe()
+    assert safe["exotel_ready"] and safe["exotel_test_ready"]
+    assert "mock-token" not in str(safe) and "mock-key" not in str(safe)
+
+
+def test_exotel_never_falls_back_to_a_live_greeting_for_test_calls():
+    emergency = EmergencyManager(
+        countdown_s=1,
+        voice_provider="exotel",
+        exotel=ExotelVoice("mock-account", "mock-key", "mock-token", "02255550101", flow_id="100"),
+        emergency_contact_number="+919000000101",
+        driver_phone_number="+919000000202",
+    )
+    inputs = dict(persistent_critical_s=10, parked_safely=True, driver_responsive=False,
+                  fatigue_score=90, vehicle_speed_kmh=0)
+    with patch("emergency.threading.Thread") as workers:
+        assert not emergency.send_test_alert()["ok"]
+        assert emergency.step(**inputs, ts=100, is_demo=True).incident_id.startswith("DEMO-")
+        status = emergency.step(**inputs, ts=101)
+        workers.assert_not_called()
+    assert status.contact_call_status == status.driver_call_status == "NOT_CONFIGURED"
+    with pytest.raises(ValueError, match="different Exotel flows"):
+        emergency.update_config({"exotel_test_flow_id": "100"})
+    assert not emergency.get_config_safe()["exotel_test_ready"]
+
+
+@pytest.mark.parametrize("is_test", (True, False))
+def test_exotel_sends_the_correct_sms_to_the_emergency_contact(is_test):
+    emergency = EmergencyManager(
+        countdown_s=1,
+        voice_provider="exotel",
+        exotel=ExotelVoice(
+            account_sid="mock-account",
+            api_key="mock-key",
+            api_token="mock-token",
+            sms_trial="on",
+            sms_sender="SEEAPP",
+            sms_entity_id="1234567890",
+            sms_template_id="9876543210",
+            sms_body="SEE driver fatigue alert. Please check the driver.",
+        ),
+        emergency_contact_number="+919000000101",
+        driver_phone_number="+919000000202",
+    )
+    inputs = dict(persistent_critical_s=10, parked_safely=True, driver_responsive=False,
+                  fatigue_score=90, vehicle_speed_kmh=0)
+    with patch("emergency.threading.Thread") as workers, patch("emergency.requests.post") as calls:
+        calls.return_value = MagicMock(status_code=200)
+        calls.return_value.json.return_value = {"SMSMessage": {"Sid": "mock-sms", "Status": "queued"}}
+        if is_test:
+            assert emergency.send_test_alert()["ok"]
+        else:
+            emergency.step(**inputs, ts=100)
+            emergency.step(**inputs, ts=101)
+        worker = workers.call_args
+        assert workers.call_count == 1
+        worker.kwargs["target"](*worker.kwargs["args"], **worker.kwargs["kwargs"])
+        state = emergency.step(**inputs, ts=102)
+
+    assert calls.call_args.args[0] == "https://api.in.exotel.com/v1/Accounts/mock-account/Sms/send.json"
+    data = calls.call_args.kwargs["data"]
+    assert data["To"] == "+919000000101"
+    if is_test:
+        assert data == {"From": "EXOSMS", "To": "+919000000101", "Body": TRIAL_SMS_BODY}
+    else:
+        assert data["From"] == "SEEAPP"
+        assert data["DltEntityId"] == "1234567890"
+        assert data["DltTemplateId"] == "9876543210"
+        assert data["Body"] == "SEE driver fatigue alert. Please check the driver."
+    assert state.contact_sms_status == "REQUESTED"
+    assert state.driver_call_status == "NOT_CONFIGURED"
 
 
 def test_arduino_uno_serial_parsing_and_steering():
@@ -181,12 +389,6 @@ def test_closed_loop_safe_parking_recovery_and_emergency():
     emergency = EmergencyManager(
         unresponsive_trigger_s=4.0,
         countdown_s=5.0,
-        telegram_bot_token="fake_token",
-        telegram_chat_id="12345",
-        twilio_account_sid="AC_fake",
-        twilio_auth_token="auth_fake",
-        twilio_from_number="+15550001111",
-        emergency_contact_number="+15550002222",
     )
 
     t = 500.0
@@ -227,18 +429,16 @@ def test_closed_loop_safe_parking_recovery_and_emergency():
     assert v.hazard_lights is True
     assert abs(v.x_m - 7.4) < 0.35
 
-    # Verify SOS countdown -> DISPATCHED with mocked Telegram & Twilio HTTP calls
-    with patch("emergency.requests.post") as mock_post:
-        mock_post.return_value = MagicMock(ok=True, status_code=200)
-        # Step through countdown
-        for _ in range(130):
-            t += dt
-            sos = emergency.step(
-                persistent_critical_s=15.0, parked_safely=True, driver_responsive=False,
-                fatigue_score=96.0, vehicle_speed_kmh=0.0, ts=t
-            )
-        assert sos.state == SosState.DISPATCHED.value
-        assert sos.simulated_112_status == "SIMULATED_112_DISPATCHED"
+    # Complete the countdown with no outbound providers configured.
+    for _ in range(130):
+        t += dt
+        sos = emergency.step(
+            persistent_critical_s=15.0, parked_safely=True, driver_responsive=False,
+            fatigue_score=96.0, vehicle_speed_kmh=0.0, ts=t
+        )
+    assert sos.state == SosState.DISPATCHED.value
+    assert sos.simulated_112_status == "SIMULATED_112_DISPATCHED"
+    assert sos.driver_call_status == "NOT_CONFIGURED"
 
     # 3. Driver opens eyes briefly (0.5s) -> MUST NOT restore manual control
     for _ in range(10):
@@ -303,11 +503,13 @@ def test_blackbox_recording_and_export(tmp_path):
     assert '"summary"' in json_out
 
 
-def test_fastapi_endpoints_and_websocket():
+def test_fastapi_endpoints_and_websocket(monkeypatch):
     from fastapi.testclient import TestClient
     import server
 
-    server.orchestrator.start_hardware = False
+    orchestrator = server.CpsOrchestrator(start_hardware=False)
+    orchestrator.emergency = EmergencyManager()
+    monkeypatch.setattr(server, "orchestrator", orchestrator)
     with TestClient(server.app) as client:
         r = client.get("/api/health")
         assert r.status_code == 200

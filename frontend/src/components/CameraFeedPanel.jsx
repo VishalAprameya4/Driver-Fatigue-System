@@ -2,6 +2,8 @@ import { useState } from 'react'
 import {
   AlertOctagon,
   AlertTriangle,
+  Camera,
+  CameraOff,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -34,129 +36,99 @@ const BEHAVIOUR_ITEMS = [
 export default function CameraFeedPanel({ data, onSendCommand }) {
   const [streamNonce, setStreamNonce] = useState(0)
   const [streamError, setStreamError] = useState(false)
+  const [streamReady, setStreamReady] = useState(false)
 
-  const driver = data?.driver || {}
   const sensors = data?.sensors || {}
   const metrics = data?.metrics || {}
   const claheOn = Boolean(sensors.show_normalized)
+  const cameraActive = Boolean(sensors.camera_active) && streamReady && !streamError
+  const simulated = sensors.camera_reason === 'Virtual Driver Active' || sensors.camera_reason === 'Demo sleep simulation'
+  const waiting = Boolean(sensors.camera_active) && !streamError && !streamReady
+  const cameraStatus = simulated ? 'Simulated CV' : cameraActive ? 'Live CV' : waiting ? 'Waiting' : 'Offline'
+
+  function refreshFeed() {
+    setStreamError(false)
+    setStreamReady(false)
+    setStreamNonce((n) => n + 1)
+  }
 
   return (
-    <div className="flex flex-col gap-3 h-full">
-      {/* Live Annotated MJPEG Webcam Feed */}
-      <div className="glass-card overflow-hidden relative bg-black" style={{ height: '220px' }}>
-        {!streamError ? (
+    <section className="panel camera-panel" aria-labelledby="camera-title">
+      <header className="panel-heading">
+        <div className="panel-title">
+          <span className="panel-icon"><Camera size={18} aria-hidden="true" /></span>
+          <h2 id="camera-title">Driver camera</h2>
+        </div>
+        <span className={`camera-status ${cameraActive && !simulated ? 'is-live' : ''}`}>
+          <span className="status-dot" aria-hidden="true" />
+          {cameraStatus}
+        </span>
+      </header>
+
+      <div className="camera-stage">
+        {!streamError && (
           <img
             key={streamNonce}
             src={`/video_feed?n=${streamNonce}`}
-            alt="Annotated Driver Camera"
-            className="w-full h-full object-cover"
+            alt="Annotated driver camera"
+            className={cameraActive ? undefined : 'invisible'}
             onError={() => setStreamError(true)}
-            onLoad={() => setStreamError(false)}
+            onLoad={() => setStreamReady(true)}
           />
-        ) : (
-          <div className="w-full h-full flex flex-col items-center justify-center gap-2 text-center p-4">
-            <User className="w-9 h-9 text-cyan-400/50" />
-            <p className="text-xs text-text-secondary">Camera feed waiting for FastAPI stream (/video_feed)</p>
-            <button
-              onClick={() => {
-                setStreamError(false)
-                setStreamNonce((n) => n + 1)
-              }}
-              className="px-3 py-1 rounded bg-cyan-500/20 border border-cyan-400/40 text-[11px] text-cyan-300 hover:bg-cyan-500/30"
-            >
-              Retry Feed
-            </button>
+        )}
+        {!cameraActive && (
+          <div className="camera-placeholder">
+            <span aria-hidden="true"><CameraOff size={24} strokeWidth={1.65} /></span>
+            <strong>{streamError ? 'Feed unavailable' : waiting ? 'Waiting for camera' : 'Camera offline'}</strong>
+            <p>{data?.virtual_driver_mode ? 'Virtual driver is enabled.' : 'Connect a camera to monitor the driver.'}</p>
+            {streamError && <button type="button" className="camera-retry" onClick={refreshFeed}>Retry feed</button>}
           </div>
         )}
-
-        {/* Top-right stream controls */}
-        <div className="absolute top-2 right-2 flex items-center gap-1.5">
-          <button
-            onClick={() => onSendCommand({ action: 'toggle_normalized_view' })}
-            title="Toggle CLAHE/Gamma Normalized CV Frame"
-            className={`px-2 py-1 rounded-md border text-[10px] flex items-center gap-1 transition-colors ${
-              claheOn
-                ? 'bg-cyan-500/35 border-cyan-300 text-white font-semibold'
-                : 'bg-[#080E1E]/85 border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/20'
-            }`}
-          >
-            <SunMoon className="w-3 h-3" />
-            <span>CLAHE {claheOn ? 'ON' : 'OFF'}</span>
-          </button>
-          <button
-            onClick={() => {
-              setStreamError(false)
-              setStreamNonce((n) => n + 1)
-            }}
-            title="Refresh Video Stream"
-            className="p-1 rounded-md bg-[#080E1E]/85 border border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/20"
-          >
-            <RefreshCw className="w-3 h-3" />
-          </button>
-        </div>
-
-        {/* Bottom Status Strip */}
-        <div className="absolute bottom-0 left-0 right-0 px-3 py-1.5 bg-gradient-to-t from-black/85 to-transparent flex items-center justify-between text-[10px] metric-val">
-          <div className="flex items-center gap-1.5">
-            <span
-              className={`w-2 h-2 rounded-full ${sensors.camera_active ? 'bg-safe animate-pulse' : 'bg-critical'}`}
-            />
-            <span className={sensors.camera_active ? 'text-safe' : 'text-critical'}>
-              {sensors.camera_active ? 'LIVE CV' : 'CAM OFFLINE'}
-            </span>
-          </div>
-          <span className="text-text-secondary">
-            Bright: {(metrics.brightness ?? 0).toFixed(0)} · Blur: {(metrics.blur_score ?? 0).toFixed(0)} · {(sensors.fps ?? 0).toFixed(0)} FPS
-          </span>
-        </div>
       </div>
 
-      {/* Behavioural Detection Matrix */}
-      <div className="glass-card p-3.5 flex-1 flex flex-col min-h-0">
-        <div className="flex items-center justify-between mb-2">
-          <h3 className="text-[11px] font-semibold tracking-widest uppercase text-cyan-400">
-            Driver Behaviour Indicators
-          </h3>
-          <span className="text-[10px] text-text-muted metric-val">
-            {data?.calibration?.calibrated ? 'ADAPTIVE' : 'DEFAULT'}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-2 gap-x-2 gap-y-1 overflow-y-auto">
-          {BEHAVIOUR_ITEMS.map((item) => {
-            const Icon = item.icon
-            const val = Boolean(driver[item.key])
-            const isBad = item.alertOn ? val : !val
-            const isGood = !item.alertOn && val
-
-            const textColor = isBad ? 'text-red-400' : isGood ? 'text-emerald-400' : 'text-text-muted'
-            const dotColor = isBad ? '#EF4444' : isGood ? '#00FF87' : '#475569'
-
-            return (
-              <div
-                key={item.key}
-                className={`flex items-center justify-between px-2 py-1.5 rounded-lg border ${
-                  isBad
-                    ? 'bg-red-500/10 border-red-500/30'
-                    : isGood
-                    ? 'bg-emerald-500/5 border-emerald-500/20'
-                    : 'bg-white/[0.02] border-white/[0.04]'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <Icon className="w-3.5 h-3.5 flex-shrink-0" style={{ color: dotColor }} />
-                  <span className={`text-[11px] truncate ${textColor}`}>{item.label}</span>
-                </div>
-                {val ? (
-                  <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" style={{ color: isBad ? '#EF4444' : '#00FF87' }} />
-                ) : (
-                  <XCircle className="w-3.5 h-3.5 flex-shrink-0" style={{ color: isBad ? '#EF4444' : '#475569' }} />
-                )}
-              </div>
-            )
-          })}
-        </div>
+      <div className="camera-utilities">
+        <button type="button" className="ui-button" onClick={() => onSendCommand({ action: 'toggle_normalized_view' })}
+          title="Toggle CLAHE/Gamma normalized camera frame" aria-pressed={claheOn}>
+          <SunMoon size={15} aria-hidden="true" /> CLAHE {claheOn ? 'on' : 'off'}
+        </button>
+        <button type="button" className="ui-button icon-button" onClick={refreshFeed}
+          title="Refresh video stream" aria-label="Refresh video stream">
+          <RefreshCw size={15} />
+        </button>
       </div>
-    </div>
+      <dl className="camera-stats">
+        <div><dt>Brightness</dt><dd className="metric-val">{(metrics.brightness ?? 0).toFixed(0)}</dd></div>
+        <div><dt>Blur score</dt><dd className="metric-val">{(metrics.blur_score ?? 0).toFixed(0)}</dd></div>
+        <div><dt>Frame rate</dt><dd className="metric-val">{(sensors.fps ?? 0).toFixed(0)} FPS</dd></div>
+      </dl>
+    </section>
+  )
+}
+
+export function DriverBehaviour({ data }) {
+  const driver = data?.driver || {}
+
+  return (
+    <section className="panel data-panel" aria-labelledby="behaviour-title">
+      <header className="data-heading">
+        <h3 id="behaviour-title">Driver behaviour</h3>
+        <span>{data?.calibration?.calibrated ? 'Adaptive' : 'Default'}</span>
+      </header>
+      <ul className="behaviour-grid">
+        {BEHAVIOUR_ITEMS.map(({ key, label, icon: Icon, alertOn }) => {
+          const detected = Boolean(driver[key])
+          const tone = alertOn === detected ? 'danger' : detected ? 'good' : 'quiet'
+          const DetectionIcon = detected ? CheckCircle2 : XCircle
+
+          return (
+            <li key={key} className={`behaviour-item tone-${tone}`}>
+              <Icon size={15} aria-hidden="true" />
+              <span>{label}<span className="sr-only">, {detected ? 'detected' : 'not detected'}</span></span>
+              <DetectionIcon size={15} aria-hidden="true" />
+            </li>
+          )
+        })}
+      </ul>
+    </section>
   )
 }

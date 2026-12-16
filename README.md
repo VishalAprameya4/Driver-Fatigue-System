@@ -59,10 +59,15 @@ Open `http://localhost:5173`.
 
 ## 3. Emergency Communication Setup (Optional)
 
-Copy `backend/.env.example` to `backend/.env` (or use the **SOS Setup** button in the dashboard header):
-- **Telegram Bot API (Free):** Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`.
-- **Twilio Voice / SMS (Test Contact Only):** Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, and `EMERGENCY_CONTACT_NUMBER`.
-- **Safety Guarantee:** Police/112 dispatch is strictly **simulated** on the dashboard during demos; public emergency shortcodes (`100`, `112`, `911`, `999`) are explicitly blocked in code.
+Open **SOS setup** in the dashboard to configure the current session, or copy `backend/.env.example` to `backend/.env` to load settings at startup.
+
+- **Exotel calls:** Choose **Exotel** under **Call provider**, or set `SOS_VOICE_PROVIDER=exotel`. Under **Exotel connection**, enter the account region, account SID, API key, API token, and your ExoPhone caller ID. Obtain the credentials in the Exotel dashboard under **Settings → API Settings**. Exotel trials can only dial numbers verified on the account. [Exotel setup](https://developer.exotel.com/docs/getting-started/quickstart-first-call)
+- **Exotel call flows:** In App Bazaar, publish two flows, each with **Greeting → Hangup**. A live greeting can say “This is SEE driver safety. A fatigue alert was triggered. If you can safely respond, check the driver or the dashboard.” A test greeting can say “This is a test from SEE driver safety. No action is needed.” Paste the numeric IDs in **Live greeting flow ID** and **Test greeting flow ID**. The sleep demo and manual tests use only the test greeting. [Exotel Greeting applet](https://developer.exotel.com/docs/voice-v1/applets/greeting) · [Call flow API](https://developer.exotel.com/docs/voice-v1/api-reference/connect-to-flow)
+- **Exotel SMS:** Turn on **Use Exotel’s default trial SMS on tests** to send Exotel’s fixed test message to the verified emergency contact. Live SOS texts require the approved sender, DLT entity ID, template ID, and exact approved message body. [Exotel SMS API](https://developer.exotel.com/docs/sms-api/api-reference/send-sms) · [Exotel trial SMS](https://docs.exotel.com/messaging-apis/how-to-create-and-send-sms-on-your-exotel-trial-account)
+- **Twilio calls:** Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_FROM_NUMBER`. Use `EMERGENCY_CONTACT_NUMBER` and `DRIVER_PHONE_NUMBER` for the two recipients, both with a leading `+` and country code. Use numbers whose owners have agreed to receive the alerts. The emergency contact also receives an SMS request.
+- **Telegram:** Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` to enable alerts in a chat.
+- **Testing:** **Save and send test alerts** can ring the configured phones. The sleep demo also identifies its notifications as a test. The dashboard shows each call request separately. Accepted requests may still be unanswered or fail later.
+- **112 / patrol:** Public emergency dispatch is simulated. The system blocks public emergency shortcodes from outgoing requests.
 
 ---
 

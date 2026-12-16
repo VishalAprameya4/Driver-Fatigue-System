@@ -9,7 +9,7 @@ export default {
       fontFamily: {
         sans: ['Inter', 'system-ui', 'sans-serif'],
         mono: ['JetBrains Mono', 'monospace'],
-        display: ['Orbitron', 'sans-serif'],
+        display: ['Barlow Semi Condensed', 'Inter', 'system-ui', 'sans-serif'],
       },
       colors: {
         void: '#040710',
