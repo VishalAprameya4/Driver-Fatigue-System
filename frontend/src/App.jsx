@@ -45,7 +45,7 @@ export default function App() {
   const [toast, setToast] = useState(null)
   const toastTimerRef = useRef(null)
 
-  useVoiceAlerts(data, muted)
+  useVoiceAlerts(data, muted || !wsConnected)
 
   const dispatchCommand = useCallback(
     async (payload, fastFire = false) => {

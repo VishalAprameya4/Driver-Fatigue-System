@@ -106,10 +106,16 @@ class CpsOrchestrator:
 
     def handle_command(self, cmd: dict) -> dict:
         action = str(cmd.get("action", "")).strip()
+        if action == "center_steering":
+            mpu_zero = self.serial_mgr.calibrate_zero()
+            if mpu_zero is None:
+                return {"ok": False, "message": "Connect a working MPU6050 before centering steering"}
+            return {"ok": True, "message": "Steering centered", "mpu_zero": mpu_zero}
+
         if action == "start_calibration":
             self.calibrator.start()
             mpu_zero = self.serial_mgr.calibrate_zero()
-            self.blackbox.log_event("Started 8s driver baseline & MPU6050 calibration", "INFO")
+            self.blackbox.log_event("Started 8s driver baseline", "INFO")
             return {"ok": True, "message": "Calibration started", "mpu_zero": mpu_zero}
 
         if action == "cancel_calibration":
@@ -237,7 +243,8 @@ class CpsOrchestrator:
 
         while not self._stop_event.is_set():
             t_start = time.time()
-            dt = max(0.01, min(0.15, t_start - prev_ts))
+            tick_interval = t_start - prev_ts
+            dt = max(0.01, min(0.15, tick_interval))
             prev_ts = t_start
 
             # 1. Capture & CV Feature Extraction
@@ -304,7 +311,7 @@ class CpsOrchestrator:
                 ts=t_start,
             )
 
-            # 4. Read Physical Hardware (Arduino Uno + MPU6050 + IR)
+            # 4. Read Physical Hardware (Arduino Uno + MPU6050)
             hw = self.serial_mgr.get_telemetry()
 
             # 5. Multi-Sensor Fusion & Fault Tolerance
@@ -400,7 +407,7 @@ class CpsOrchestrator:
                 )
 
             proc_ms = round((time.time() - t_start) * 1000.0, 1)
-            inst_fps = 1.0 / max(0.005, dt)
+            inst_fps = 1.0 / max(0.005, tick_interval)
             fps_ema = 0.15 * inst_fps + 0.85 * fps_ema
 
             fatigue_hist, timeline = self.blackbox.get_recent_history()
@@ -529,8 +536,10 @@ orchestrator = CpsOrchestrator(start_hardware=True)
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     orchestrator.start()
-    yield
-    orchestrator.stop()
+    try:
+        yield
+    finally:
+        orchestrator.stop()
 
 
 app = FastAPI(title="SEE Cyber-Physical Driver Safety API", lifespan=lifespan)

@@ -39,7 +39,7 @@ class FusionInputs:
     camera_open: bool
     camera_usable: bool
     camera_fault_reason: str
-    ir_present: bool
+    ir_present: bool | None
     uno_connected: bool
     uno_ever_connected: bool
     mpu_healthy: bool
@@ -146,7 +146,7 @@ class FusionEngine:
         mpu_fault = inp.uno_connected and (not inp.mpu_healthy)
 
         # IR sensor vs Camera FaceMesh consensus
-        if inp.face_valid and not inp.ir_present:
+        if inp.face_valid and inp.ir_present is False:
             self._ir_disagree_since = self._ir_disagree_since or now
         else:
             self._ir_disagree_since = None
@@ -156,11 +156,13 @@ class FusionEngine:
         )
 
         vision_present = inp.face_valid or (inp.face_lost_duration_s < 2.5 and inp.camera_open)
-        driver_present = inp.ir_present or vision_present
+        driver_present = bool(inp.ir_present) or vision_present
 
         # Camera fault forces DEGRADED (never falsely report SAFE when blind)
         if camera_fault:
             self.current_state = DriverRiskState.DEGRADED
+            self._critical_since = None
+            self._microsleep_hold_until = 0.0
             self._pending_state = None
             return FusionResult(
                 score=0.0,
@@ -237,8 +239,8 @@ class FusionEngine:
             alerts.append("Drowsy head-nod / slump detected")
 
         # ── 2. Critical Single-Event Overrides ──
-        critical_cue = inp.is_microsleep or (inp.is_drowsy_head_nod and composite >= 35.0)
-        if inp.is_microsleep:
+        critical_cue = inp.face_valid and (inp.is_microsleep or (inp.is_drowsy_head_nod and composite >= 35.0))
+        if inp.face_valid and inp.is_microsleep:
             self._microsleep_hold_until = max(self._microsleep_hold_until, now + 5.0)
             alerts.insert(0, f"CRITICAL: Microsleep ({inp.eye_closed_duration_s:.1f}s closure)")
 
@@ -248,16 +250,18 @@ class FusionEngine:
             composite = max(composite, CRITICAL_THRESHOLD)
         else:
             target = self._score_to_state(composite)
-            if serial_fault and target == DriverRiskState.SAFE:
+            if (serial_fault or mpu_fault) and target in (DriverRiskState.SAFE, DriverRiskState.CAUTION):
                 target = DriverRiskState.DEGRADED
-                self.current_state = DriverRiskState.DEGRADED
+                self.current_state = target
+                self._pending_state = None
             else:
                 self._apply_hysteresis(target, now)
 
         # Track persistent critical unresponsiveness duration (only while unresponsive cues continue)
         severe_unresponsive = (
             self.current_state == DriverRiskState.CRITICAL
-            and (inp.is_microsleep or inp.is_eyes_closed or inp.is_drowsy_head_nod or not inp.face_valid)
+            and inp.face_valid
+            and (inp.is_microsleep or inp.is_eyes_closed or inp.is_drowsy_head_nod)
         )
         if severe_unresponsive:
             if self._critical_since is None:

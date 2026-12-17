@@ -90,18 +90,14 @@ class DriverCalibrator:
         self.active = False
         n = len(self._ear_samples)
         if n < 15:
-            self.profile = CalibrationProfile(
-                calibrated=False,
-                samples_collected=n,
-                quality_note="Calibration incomplete (insufficient valid face frames) — keeping defaults",
-            )
-            return self.profile
+            self.profile.quality_note = "Calibration incomplete (insufficient valid face frames). Previous settings kept."
+            return None
 
         # Use upper 75% of EAR samples so natural blinks during calibration don't skew open-eye baseline
         ear_arr = np.sort(np.array(self._ear_samples, dtype=np.float64))
         open_slice = ear_arr[len(ear_arr) // 4 :]
         baseline_ear = float(np.median(open_slice))
-        ear_thresh = float(np.clip(baseline_ear * 0.72, 0.14, 0.27))
+        ear_thresh = float(np.clip(baseline_ear * 0.76, 0.14, 0.27))
 
         baseline_mar = float(np.median(self._mar_samples))
         mar_thresh = float(np.clip(max(0.48, baseline_mar + 0.30), 0.45, 0.68))

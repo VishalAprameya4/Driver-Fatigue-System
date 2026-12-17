@@ -35,6 +35,16 @@ export function useTelemetrySocket() {
   useEffect(() => {
     mountedRef.current = true
     let backoffMs = 800
+    let lastTimestamp = null
+    let lastUpdate = performance.now()
+
+    function acceptSnapshot(snapshot) {
+      if (!Number.isFinite(snapshot?.timestamp) || snapshot.timestamp <= lastTimestamp) return false
+      lastTimestamp = snapshot.timestamp
+      lastUpdate = performance.now()
+      setData(snapshot)
+      return true
+    }
 
     function connect() {
       if (!mountedRef.current) return
@@ -42,31 +52,29 @@ export function useTelemetrySocket() {
       const wsUrl = `${proto}//${window.location.host}/ws/telemetry`
       const ws = new WebSocket(wsUrl)
       wsRef.current = ws
-
-      ws.onopen = () => {
-        if (!mountedRef.current) return
-        setWsConnected(true)
-        setError(null)
-        backoffMs = 800
-      }
+      lastUpdate = performance.now()
 
       ws.onmessage = (evt) => {
-        if (!mountedRef.current) return
+        if (!mountedRef.current || wsRef.current !== ws) return
         try {
           const parsed = JSON.parse(evt.data)
-          setData(parsed)
+          if (acceptSnapshot(parsed)) {
+            setWsConnected(true)
+            setError(null)
+            backoffMs = 800
+          }
         } catch {
           // ignore malformed frame
         }
       }
 
       ws.onerror = () => {
-        if (!mountedRef.current) return
+        if (!mountedRef.current || wsRef.current !== ws) return
         setError('WebSocket connection issue — reconnecting')
       }
 
       ws.onclose = () => {
-        if (!mountedRef.current) return
+        if (!mountedRef.current || wsRef.current !== ws) return
         setWsConnected(false)
         wsRef.current = null
         reconnectTimerRef.current = setTimeout(() => {
@@ -76,10 +84,19 @@ export function useTelemetrySocket() {
       }
     }
 
+    const watchdog = setInterval(() => {
+      const ws = wsRef.current
+      if (ws?.readyState === WebSocket.OPEN && performance.now() - lastUpdate > 3000) {
+        setWsConnected(false)
+        setError('Live telemetry stalled. Reconnecting…')
+        ws.close()
+      }
+    }, 1000)
+
     fetch('/api/state')
       .then((r) => (r.ok ? r.json() : null))
       .then((json) => {
-        if (mountedRef.current && json && json.timestamp) setData(json)
+        if (mountedRef.current) acceptSnapshot(json)
       })
       .catch(() => {})
 
@@ -101,8 +118,11 @@ export function useTelemetrySocket() {
 
     return () => {
       mountedRef.current = false
+      clearInterval(watchdog)
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current)
-      if (wsRef.current) wsRef.current.close()
+      const ws = wsRef.current
+      wsRef.current = null
+      ws?.close()
     }
   }, [sendCommand])
 

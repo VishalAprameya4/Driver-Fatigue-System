@@ -41,6 +41,10 @@ export function useVoiceAlerts(data, muted) {
         speak('Caution. Early fatigue indicators detected. Stay alert.')
       } else if (risk === 'WARNING') {
         speak('Warning. Elevated driver fatigue. Speed reduction and lane keeping assist engaged.', true)
+      } else if (risk === 'CRITICAL') {
+        speak(data.driver?.microsleep
+          ? 'Critical alert. Eyes closed. Stay alert.'
+          : 'Critical fatigue detected. Automatic braking engaged.', true)
       } else if (risk === 'DEGRADED') {
         speak('System notice. Sensor fault detected. Operating in degraded safety mode.')
       } else if (risk === 'SAFE' && mode === 'MANUAL' && prevRiskRef.current && prevRiskRef.current !== 'NO_DRIVER') {

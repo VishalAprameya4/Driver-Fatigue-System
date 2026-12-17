@@ -50,8 +50,8 @@ export function CalibrationModal({ open, onClose, data, onSendCommand }) {
   return (
     <ModalShell title="Adaptive Driver & MPU Calibration" icon={Sliders} onClose={onClose}>
       <p className="text-xs text-text-secondary leading-relaxed mb-4">
-        Sit normally facing the camera with eyes open, look straight ahead, and hold the MPU6050 steering unit level.
-        This 8-second baseline sets personalized EAR, MAR, head-pose zero offsets, and steering deadzone center.
+        Hold the steering unit still in its intended straight-ahead position and select Center Steering.
+        For the 8-second driver baseline, sit normally facing the camera with eyes open and look straight ahead.
       </p>
 
       {/* Live Pre-Check Status */}
@@ -75,6 +75,15 @@ export function CalibrationModal({ open, onClose, data, onSendCommand }) {
           {sensors.mpu_healthy ? `MPU Roll ${(sensors.mpu_roll_deg ?? 0).toFixed(1)}°` : 'MPU Offline (Steer Zero Skipped)'}
         </span>
       </div>
+
+      <button
+        type="button"
+        className="mb-4 px-3 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/15 text-xs text-text-secondary disabled:opacity-50"
+        disabled={!sensors.uno_connected || !sensors.mpu_healthy}
+        onClick={() => onSendCommand({ action: 'center_steering' })}
+      >
+        Center Steering
+      </button>
 
       {active ? (
         <div className="space-y-3 mb-4">

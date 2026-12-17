@@ -59,13 +59,15 @@ export default function SensorHealth({ data }) {
           sub={mpuOk ? `Wobble ${(s.wobble_score ?? 0).toFixed(0)}` : 'I2C inactive'}
           icon={Layers}
         />
-        <HealthTile
-          label="IR Consensus"
-          ok={irOk}
-          warn={Boolean(s.ir_fault)}
-          sub={s.ir_present ? 'Seat Active' : s.ir_fault ? 'Vision Override' : 'Vacant'}
-          icon={Eye}
-        />
+        {s.ir_present != null && (
+          <HealthTile
+            label="IR Consensus"
+            ok={irOk}
+            warn={Boolean(s.ir_fault)}
+            sub={s.ir_present ? 'Seat Active' : s.ir_fault ? 'Vision Override' : 'Vacant'}
+            icon={Eye}
+          />
+        )}
       </div>
 
       {/* Latency & Buzzer Strip */}

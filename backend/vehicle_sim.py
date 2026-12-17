@@ -292,7 +292,7 @@ class HighwayVehicleSimulator:
             effective_steer = max(-0.6, min(0.6, lat_err * 0.45))
             safe_park_status = "Autonomous emergency braking — preparing safe pullover"
 
-        elif risk_state == DriverRiskState.WARNING or (intervention_latched and not allow_manual_release):
+        elif risk_state == DriverRiskState.WARNING or (intervention_latched and not allow_manual_release and risk_state != DriverRiskState.DEGRADED):
             self.control_mode = ControlMode.ASSISTED_LKA
             target_speed = self.warning_speed_cap_kmh
             keep_lane = min(2, current_lane)

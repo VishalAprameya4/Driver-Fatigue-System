@@ -328,6 +328,11 @@ class EmergencyManager:
                         f"({persistent_critical_s:.1f}s). SOS countdown started ({self.countdown_s:g}s)."
                     )
 
+            if self.state == SosState.COUNTDOWN and driver_responsive:
+                self.state = SosState.ABORTED
+                self._aborted_cooldown_until = now + 8.0
+                self.dispatch_log.append(f"[{self._utc_hms()}] SOS aborted: driver response detected")
+
             remaining = 0.0
             if self.state == SosState.COUNTDOWN:
                 elapsed = now - self._countdown_started_at

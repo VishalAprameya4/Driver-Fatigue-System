@@ -70,7 +70,7 @@ class TemporalAnalyzer:
         perclos_window_s: float = 65.0,
         ear_closed_threshold: float = 0.20,
         long_blink_min_s: float = 0.25,
-        microsleep_min_s: float = 0.55,
+        microsleep_min_s: float = 0.45,
         mar_yawn_threshold: float = 0.52,
         yawn_min_s: float = 2.0,
         yawn_max_s: float = 8.5,
@@ -128,6 +128,7 @@ class TemporalAnalyzer:
         self._side_tilt_since = None
         self._face_lost_since = None
         self._last_valid_state = TemporalState()
+        self._last_valid_ts = None
 
     def apply_calibration(
         self,
@@ -157,13 +158,18 @@ class TemporalAnalyzer:
         now = ts if ts is not None else time.time()
 
         if not face_valid:
-            self._face_lost_since = self._face_lost_since or now
+            if self._face_lost_since is None:
+                self._face_lost_since = now
             lost_s = now - self._face_lost_since
             # Preserve prior rolling metrics during brief dropouts (<1.5s)
             if lost_s < 1.5:
                 held = TemporalState(**self._last_valid_state.__dict__)
                 held.face_lost_duration_s = round(lost_s, 2)
                 held.normal_blink_pulse = False
+                held.is_microsleep = False
+                held.is_eyes_closed = False
+                held.is_long_blink = False
+                held.eye_closed_duration_s = 0.0
                 return held
             # Longer loss clears instantaneous flags while keeping session counters
             return TemporalState(
@@ -177,6 +183,18 @@ class TemporalAnalyzer:
                 face_lost_duration_s=round(lost_s, 2),
             )
 
+        if self._last_valid_ts is not None:
+            gap = now - self._last_valid_ts
+            if gap > 0.30:
+                self._eye_closed_since = None
+                self._microsleep_counted_this_closure = False
+                self._yawn_start = self._eye_rub_start = None
+                self._yawn_counted = self._eye_rub_counted = False
+                self._high_yaw_since = self._deep_pitch_since = self._side_tilt_since = None
+                self.pitch_history.buffer.clear()
+            elif self._face_lost_since is not None and self._eye_closed_since is not None:
+                self._eye_closed_since += gap
+        self._last_valid_ts = now
         self._face_lost_since = None
         state = TemporalState(microsleep_count_session=self._microsleep_count_session)
 
@@ -188,14 +206,17 @@ class TemporalAnalyzer:
         state.rel_roll = round(rel_roll, 1)
 
         # ── Eye closure -> PERCLOS, Blink Duration, Long Blink, Microsleep ──
-        eyes_closed = ear < self.ear_closed_threshold
+        # A slightly higher reopening threshold prevents jitter from restarting the timer.
+        eye_threshold = self.ear_closed_threshold + (0.02 if self._eye_closed_since is not None else 0.0)
+        eyes_closed = ear < eye_threshold
         state.is_eyes_closed = eyes_closed
         self.perclos_window.push(1.0 if eyes_closed else 0.0, now)
         pvals = self.perclos_window.values()
         state.perclos = round((sum(pvals) / len(pvals)) * 100.0, 1) if pvals else 0.0
 
         if eyes_closed:
-            self._eye_closed_since = self._eye_closed_since or now
+            if self._eye_closed_since is None:
+                self._eye_closed_since = now
             closed_s = now - self._eye_closed_since
             state.eye_closed_duration_s = round(closed_s, 2)
             if closed_s >= self.microsleep_min_s:

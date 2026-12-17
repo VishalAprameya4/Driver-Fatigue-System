@@ -86,7 +86,7 @@ class RecoveryManager:
         release_pulse = self._release_next
         self._release_next = False
 
-        if risk_state in (DriverRiskState.WARNING, DriverRiskState.CRITICAL) or parked_safely:
+        if risk_state in (DriverRiskState.WARNING, DriverRiskState.CRITICAL) or (parked_safely and not release_pulse):
             self.latched = True
 
         if not self.latched:
@@ -119,15 +119,20 @@ class RecoveryManager:
             msg = "Autonomous safety intervention active — driver unresponsive / eyes closed"
         elif driver_alert_frame:
             self.sustained_alert_s = min(self.required_alert_s, self.sustained_alert_s + dt)
-            if self.sustained_alert_s >= self.required_alert_s:
+            if self.sustained_alert_s >= self.required_alert_s and risk_state in (
+                DriverRiskState.WARNING, DriverRiskState.CRITICAL
+            ):
+                self.phase = RecoveryPhase.VERIFYING_ALERTNESS
+                msg = "Alertness verified. Waiting for the warning to clear"
+            elif self.sustained_alert_s >= self.required_alert_s:
                 self.phase = RecoveryPhase.AWAITING_ACK
                 msg = "Sustained alertness verified — click Resume Manual Control"
             else:
                 self.phase = RecoveryPhase.VERIFYING_ALERTNESS
                 msg = f"Verifying sustained alertness ({self.sustained_alert_s:.1f}s / {self.required_alert_s:.1f}s)"
         else:
-            self.sustained_alert_s = max(0.0, self.sustained_alert_s - dt * 1.5)
-            self.phase = RecoveryPhase.INTERVENED if self.sustained_alert_s <= 0.1 else RecoveryPhase.VERIFYING_ALERTNESS
+            self.sustained_alert_s = 0.0
+            self.phase = RecoveryPhase.INTERVENED
             msg = "Driver fatigued or looking away — manual control locked"
 
         pct = round((self.sustained_alert_s / self.required_alert_s) * 100.0, 1)

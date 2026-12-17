@@ -280,6 +280,28 @@ def test_arduino_uno_serial_parsing_and_steering():
     assert mgr.get_telemetry(now=t0 + 4.5).uno_connected is False
 
 
+def test_mpu_only_steering_centers_at_startup_and_can_be_recentered():
+    mgr = HardwareSerialManager(ema_alpha=1.0)
+    mgr._conn = MagicMock()
+    start = 1000.0
+
+    mgr.ingest_line("TEL,1,-1,0,0,0,0,0,0,0,0,0", now=start)
+    assert mgr.calibrate_zero() is None
+    mgr.ingest_line("TEL,2,-1,1,0,8192,14189,0,0,0,0,0", now=start + 0.05)
+    initial = mgr.get_telemetry(now=start + 0.05)
+    assert initial.ir_present is None
+    assert initial.raw_roll_deg == 30.0
+    assert initial.steering_input == 0.0
+
+    for seq in range(3, 40):
+        mgr.ingest_line(f"TEL,{seq},-1,1,0,14189,8192,0,0,0,0,0", now=start + seq * 0.05)
+    now = start + 2.0
+    assert mgr.get_telemetry(now=now).steering_input > 0.5
+    with patch("hardware_serial.time.time", return_value=now):
+        assert mgr.calibrate_zero() is not None
+    assert mgr.get_telemetry(now=now).steering_input == 0.0
+
+
 def test_head_pose_orientation_ear_and_eye_rub():
     w, h = 640, 480
     K = np.array([[w, 0, w / 2], [0, w, h / 2], [0, 0, 1]], dtype=np.float64)
@@ -342,6 +364,42 @@ def test_calibration_and_temporal_dropout_hold():
     # Brief single-frame blur dropout (<1.5s) should NOT zero out PERCLOS
     s_drop = temporal.update(ear=0.0, mar=0.0, yaw=0.0, pitch=0.0, roll=0.0, hand_near_eye=False, face_valid=False, ts=t0 + 5.9)
     assert s_drop.perclos > 50.0
+
+
+def test_closure_survives_ear_jitter_but_not_a_camera_gap():
+    def observe(analyzer, ts, ear, face_valid=True):
+        return analyzer.update(ear, 0.14, 0.0, 0.0, 0.0, False, face_valid, ts=ts)
+
+    analyzer = TemporalAnalyzer()
+    observe(analyzer, 10.0, 0.17)
+    assert not observe(analyzer, 10.12, 0.30).is_microsleep
+    observe(analyzer, 10.2, 0.17)
+    observe(analyzer, 10.4, 0.21)
+    observe(analyzer, 10.6, 0.18)
+    assert observe(analyzer, 10.66, 0.21).is_microsleep
+    assert not observe(analyzer, 10.7, 0, face_valid=False).is_microsleep
+    assert not observe(analyzer, 11.2, 0.17).is_microsleep
+
+
+def test_pong_cannot_keep_stale_steering_alive():
+    mgr = HardwareSerialManager()
+    mgr._conn = MagicMock()
+    mgr.ingest_line("TEL,1,-1,1,0,0,16384,0,0,0,0,0", now=1000.0)
+    mgr._pending_pings["9"] = 1001.9
+    mgr.ingest_line("PONG:9", now=1002.0)
+    state = mgr.get_telemetry(now=1002.0)
+    assert state.serial_rtt_ms == 100.0
+    assert state.uno_connected is False
+    assert state.steering_input == 0.0
+
+
+def test_verified_driver_response_cancels_pending_sos():
+    emergency = EmergencyManager(unresponsive_trigger_s=4.0, countdown_s=5.0)
+    params = dict(parked_safely=False, fatigue_score=85.0, vehicle_speed_kmh=28.0)
+    status = emergency.step(5.0, driver_responsive=False, ts=100.0, **params)
+    assert status.state == SosState.COUNTDOWN.value
+    status = emergency.step(0.0, driver_responsive=True, ts=105.0, **params)
+    assert status.state == SosState.ABORTED.value
 
 
 def test_fusion_fault_tolerance_and_ir_consensus():

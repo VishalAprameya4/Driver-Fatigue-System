@@ -2,7 +2,7 @@
 
 A rebuilt, closed-loop **Cyber-Physical System (CPS)** combining **Arduino Uno** physical sensing/actuation, real-time computer vision, a **3D Highway Digital Twin**, autonomous **Safe Roadside Parking**, closed-loop driver recovery verification, fault tolerance, and automated emergency dispatch.
 
-*(Original prototype files in `CODE/`, `SEE/`, and root `main.py` are preserved untouched.)*
+The Uno sketch is also available in `CODE/CODE.ino`.
 
 ---
 
@@ -16,12 +16,13 @@ Flash `firmware/uno_cps_node/uno_cps_node.ino` to your **Arduino Uno** via Ardui
 | **MPU6050 GND** | `GND` | Common ground |
 | **MPU6050 SDA** | `A4` | Hardware I2C SDA |
 | **MPU6050 SCL** | `A5` | Hardware I2C SCL |
-| **IR Sensor OUT** | `D2` | Active-LOW (`IR_ACTIVE_LOW = 1`, 300 ms debounced) |
 | **Buzzer (+)** | `D8` | Avoids D13 bootloader reset blink chirps |
 | **Buzzer (-)** | `GND` | |
 | **Laptop Webcam** | USB | Captured by OpenCV + MediaPipe |
 
 ---
+
+Hold the steering unit still in its intended straight-ahead position when starting the backend. The software uses the first healthy MPU6050 reading as the steering center. After moving or remounting the sensor, open **Calibrate** in the dashboard and select **Center Steering** while holding it still at the new center. Steering uses roll around the MPU6050’s X axis. If left and right are reversed, set `SEE_MPU_INVERT=1` in `backend/.env` and restart the backend.
 
 ## 2. Running the System
 
@@ -71,11 +72,17 @@ Open **SOS setup** in the dashboard to configure the current session, or copy `b
 
 ---
 
-## 4. Key CPS Capabilities Implemented
+## 4. Bench Checks
+
+- Calibrate with eyes open and look straight ahead. Under continuous usable tracking, holding eyes closed for about 0.45 s triggers the critical alert and buzzer. A normal blink should leave the critical alert off. Simulated roadside parking starts after a further 2 s of confirmed critical cues.
+- Disconnect the Uno to verify steering returns to neutral and the dashboard reports degraded mode. Reconnect it and verify that steering resumes. If the mount shifted, select **Center Steering** again. Upload the updated sketch to enable the buzzer command timeout.
+- Cover or disconnect the camera to verify the dashboard reports degraded mode. Uncover or reconnect it and confirm the live feed recovers. Use the test/demo SOS flow for bench runs.
+
+## 5. Key CPS Capabilities Implemented
 
 1. **Physical MPU6050 Steering Control**: 20 Hz complementary-filtered roll angle + zero calibration + deadzone + EMA smoothing controls the 3D ego car directly (fatigue never injects artificial wobble).
 2. **3D Highway Digital Twin**: 3-lane highway + emergency shoulder, dynamic NPC traffic, forward AEB radar, side merge-gap radar, steering wheel HUD, speedometer, brake & hazard lights, and side-by-side live MJPEG camera feed.
 3. **Autonomous Safe Roadside Parking**: Persistent `CRITICAL` fatigue engages hazard lights, slows down, scans right-lane traffic clearances (yielding if blocked), merges lane-by-lane to the roadside shoulder, and brakes smoothly to `0 km/h` (`PARKED_SAFE`).
 4. **Closed-Loop Driver Response Verification**: Intervention latches until the driver sustains `4.0 s` of alert eye/pose checks **and** clicks **Resume Manual Control**.
 5. **Automated eCall / SOS**: Persistent unresponsiveness starts a `10 s` voice + buzzer countdown before triggering simulated 112 dispatch + configured Telegram/Twilio alerts with GPS location.
-6. **Adaptive Calibration & Fault Tolerance**: 8 s startup calibration (EAR, MAR, head pose, MPU zero), IR+vision presence consensus, camera/serial watchdogs (`DEGRADED` mode), real `PING/PONG` RTT latency, and CSV/JSON black-box trip export.
+6. **Adaptive Calibration & Fault Tolerance**: 8 s driver baseline (EAR, MAR, head pose), MPU steering centering, webcam-based driver presence, camera/serial watchdogs (`DEGRADED` mode), real `PING/PONG` RTT latency, and CSV/JSON black-box trip export.

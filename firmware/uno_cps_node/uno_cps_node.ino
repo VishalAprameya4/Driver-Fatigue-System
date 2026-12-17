@@ -6,14 +6,16 @@
  * Hardware Connections (Arduino Uno):
  *   - MPU6050 IMU (I2C): VCC -> 5V (or 3.3V if module lacks regulator), GND -> GND,
  *                        SDA -> A4, SCL -> A5
- *   - IR Proximity Sensor: VCC -> 5V, GND -> GND, OUT -> D2 (configurable below)
  *   - Buzzer: + -> D8, - -> GND (using D8 avoids D13 bootloader reset chirps)
  *
  * Serial Protocol (115200 baud, newline-delimited, zero heap String allocation):
  *   Boot:
  *     UNO_READY
  *   Outgoing Telemetry (20 Hz / every 50 ms):
- *     TEL,<seq>,<ir_debounced>,<mpu_ok>,<ax>,<ay>,<az>,<gx>,<gy>,<gz>,<mode_code>,<last_ack>
+ *     TEL,<seq>,-1,<mpu_ok>,<ax>,<ay>,<az>,<gx>,<gy>,<gz>,<mode_code>,<last_ack>
+ *   The -1 field indicates that no IR sensor is installed.
+ *   Hold the steering unit still at center on startup. Python sets the zero
+ *   from the first healthy sample and can re-center from the dashboard.
  *   Incoming Commands from Python:
  *     CMD:SAFE      -> Buzzer OFF (mode 0)
  *     CMD:CAUT      -> Short double chime on entry, then OFF (mode 1)
@@ -27,8 +29,6 @@
 #include <Wire.h>
 
 // ── Pin Configuration ──────────────────────────────────────────────────────────
-#define IR_PIN          2
-#define IR_ACTIVE_LOW   1       // Most obstacle IR modules output LOW when object/driver detected
 #define BUZZER_PIN      8
 
 // ── MPU6050 I2C Registers ──────────────────────────────────────────────────────
@@ -42,9 +42,9 @@
 #define REG_WHO_AM_I        0x75
 
 // ── Timing Constants ───────────────────────────────────────────────────────────
+const unsigned long COMMAND_TIMEOUT_MS = 2000;  // Backend refreshes alert mode every 500 ms
 const unsigned long SAMPLE_INTERVAL_MS   = 20;   // 50 Hz sensor sampling
 const unsigned long TELEMETRY_INTERVAL_MS = 50;  // 20 Hz serial output
-const unsigned long IR_DEBOUNCE_MS       = 300;  // 300 ms debounce stability window
 
 // ── Alert Modes ────────────────────────────────────────────────────────────────
 enum AlertMode {
@@ -63,15 +63,11 @@ bool mpuOk = false;
 int16_t ax = 0, ay = 0, az = 0;
 int16_t gx = 0, gy = 0, gz = 0;
 
-// Debounced IR state
-bool irRawPrev = false;
-bool irDebounced = false;
-unsigned long irChangeMs = 0;
-
 // Telemetry & Buzzer timers
 unsigned long lastSampleMs = 0;
 unsigned long lastTelemetryMs = 0;
 unsigned long lastToneToggleMs = 0;
+unsigned long lastModeCommandMs = 0;
 unsigned long cautionStartMs = 0;
 uint8_t cautionStep = 0;
 bool tonePhase = false;
@@ -115,10 +111,15 @@ bool initMPU() {
   // Wake device, set DLPF ~44 Hz, gyro +-250 dps, accel +-2g
   if (!writeMpuRegister(REG_PWR_MGMT_1, 0x00)) return false;
   delay(20);
-  writeMpuRegister(REG_CONFIG, 0x03);
-  writeMpuRegister(REG_GYRO_CONFIG, 0x00);
-  writeMpuRegister(REG_ACCEL_CONFIG, 0x00);
-  return true;
+  return writeMpuRegister(REG_CONFIG, 0x03)
+      && writeMpuRegister(REG_GYRO_CONFIG, 0x00)
+      && writeMpuRegister(REG_ACCEL_CONFIG, 0x00);
+}
+
+int16_t readMpuWord() {
+  uint16_t high = Wire.read();
+  uint16_t low = Wire.read();
+  return (int16_t)((high << 8) | low);
 }
 
 bool readMPU() {
@@ -131,19 +132,19 @@ bool readMPU() {
     return false;
   }
 
-  ax = (int16_t)((Wire.read() << 8) | Wire.read());
-  ay = (int16_t)((Wire.read() << 8) | Wire.read());
-  az = (int16_t)((Wire.read() << 8) | Wire.read());
-  int16_t tempRaw = (int16_t)((Wire.read() << 8) | Wire.read());
-  (void)tempRaw;
-  gx = (int16_t)((Wire.read() << 8) | Wire.read());
-  gy = (int16_t)((Wire.read() << 8) | Wire.read());
-  gz = (int16_t)((Wire.read() << 8) | Wire.read());
+  ax = readMpuWord();
+  ay = readMpuWord();
+  az = readMpuWord();
+  readMpuWord();  // Skip temperature.
+  gx = readMpuWord();
+  gy = readMpuWord();
+  gz = readMpuWord();
   return true;
 }
 
 // ── Buzzer Control ─────────────────────────────────────────────────────────────
 void setAlertMode(AlertMode nextMode) {
+  lastModeCommandMs = millis();
   if (nextMode == currentMode) return;
   currentMode = nextMode;
   noTone(BUZZER_PIN);
@@ -259,7 +260,6 @@ void pollSerial() {
 // ── Arduino Setup & Loop ───────────────────────────────────────────────────────
 void setup() {
   Serial.begin(115200);
-  pinMode(IR_PIN, INPUT_PULLUP);
   pinMode(BUZZER_PIN, OUTPUT);
   noTone(BUZZER_PIN);
   digitalWrite(BUZZER_PIN, LOW);
@@ -270,44 +270,31 @@ void setup() {
     Wire.setWireTimeout(3000, true);
   #endif
 
-  mpuOk = initMPU();
-  bool irInit = (digitalRead(IR_PIN) == (IR_ACTIVE_LOW ? LOW : HIGH));
-  irRawPrev = irInit;
-  irDebounced = irInit;
-  irChangeMs = millis();
+  mpuOk = initMPU() && readMPU();
 
   Serial.println("UNO_READY");
 }
 
 void loop() {
-  unsigned long now = millis();
-
   pollSerial();
+  unsigned long now = millis();
+  if (currentMode != MODE_SAFE && now - lastModeCommandMs >= COMMAND_TIMEOUT_MS) {
+    setAlertMode(MODE_SAFE);
+  }
   updateBuzzer(now);
 
   // Sample sensors at 50 Hz
   if (now - lastSampleMs >= SAMPLE_INTERVAL_MS) {
     lastSampleMs = now;
 
-    // 1. Debounced IR check
-    bool irNow = (digitalRead(IR_PIN) == (IR_ACTIVE_LOW ? LOW : HIGH));
-    if (irNow != irRawPrev) {
-      irRawPrev = irNow;
-      irChangeMs = now;
-    } else if ((now - irChangeMs) >= IR_DEBOUNCE_MS) {
-      irDebounced = irNow;
-    }
-
-    // 2. MPU6050 read + automatic I2C recovery if reconnected
-    if (!readMPU()) {
-      mpuOk = false;
+    if (mpuOk) {
+      mpuOk = readMPU();
+    } else {
       static unsigned long lastRetryMs = 0;
       if (now - lastRetryMs >= 1000) {
         lastRetryMs = now;
-        mpuOk = initMPU();
+        mpuOk = initMPU() && readMPU();
       }
-    } else {
-      mpuOk = true;
     }
   }
 
@@ -319,9 +306,8 @@ void loop() {
     char outBuf[96];
     snprintf(
       outBuf, sizeof(outBuf),
-      "TEL,%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+      "TEL,%lu,-1,%d,%d,%d,%d,%d,%d,%d,%d,%d",
       (unsigned long)seqCounter,
-      irDebounced ? 1 : 0,
       mpuOk ? 1 : 0,
       ax, ay, az,
       gx, gy, gz,

@@ -7,6 +7,8 @@ eye-rubbing proximity detection, and annotated MJPEG frame renderer.
 
 from dataclasses import dataclass
 import math
+import logging
+import time
 import threading
 from typing import Optional
 import cv2
@@ -18,6 +20,8 @@ try:
     import mediapipe as mp
 except ImportError:  # pragma: no cover
     mp = None
+
+logger = logging.getLogger(__name__)
 
 # 6-point EAR landmarks (MediaPipe 478-point mesh)
 RIGHT_EYE = [33, 160, 158, 133, 153, 144]
@@ -198,17 +202,20 @@ class VisionProcessor:
         self.face_mesh = None
         self.hands = None
         if mp is not None and hasattr(mp, "solutions"):
-            self.face_mesh = mp.solutions.face_mesh.FaceMesh(
-                max_num_faces=1,
-                refine_landmarks=True,
-                min_detection_confidence=0.5,
-                min_tracking_confidence=0.5,
-            )
-            self.hands = mp.solutions.hands.Hands(
-                max_num_hands=2,
-                min_detection_confidence=0.5,
-                min_tracking_confidence=0.5,
-            )
+            try:
+                self.face_mesh = mp.solutions.face_mesh.FaceMesh(
+                    max_num_faces=1,
+                    refine_landmarks=True,
+                    min_detection_confidence=0.5,
+                    min_tracking_confidence=0.5,
+                )
+                self.hands = mp.solutions.hands.Hands(
+                    max_num_hands=2,
+                    min_detection_confidence=0.5,
+                    min_tracking_confidence=0.5,
+                )
+            except (RuntimeError, ValueError, OSError):
+                logger.exception("Could not initialize MediaPipe tracking")
 
         self._open_camera()
 
@@ -230,18 +237,24 @@ class VisionProcessor:
         return False
 
     def read_and_process(self) -> tuple[Optional[np.ndarray], Optional[np.ndarray], Optional[FrameQuality], VisionFeatures, object, list]:
-        import time
-        now = time.time()
+        now = time.monotonic()
 
         if self.cap is None or not self.cap.isOpened():
             if now - self._last_reopen_attempt >= 2.5:
+                if self.cap is not None:
+                    self.cap.release()
+                    self.cap = None
                 self._last_reopen_attempt = now
                 self._open_camera()
             if self.cap is None:
                 return None, None, None, VisionFeatures(), None, []
 
-        ok, raw = self.cap.read()
-        if not ok or raw is None:
+        try:
+            ok, raw = self.cap.read()
+        except cv2.error:
+            ok, raw = False, None
+        if not ok or raw is None or raw.size == 0:
+            self._last_reopen_attempt = now
             self.camera_open = False
             try:
                 self.cap.release()
@@ -257,16 +270,28 @@ class VisionProcessor:
         face_lms = None
         hand_lms_list = []
 
-        if quality.is_usable and self.face_mesh is not None:
+        if self.face_mesh is None:
+            quality.is_usable = False
+            quality.reason = "Face tracking unavailable"
+
+        if quality.is_usable:
             rgb = cv2.cvtColor(normalized, cv2.COLOR_BGR2RGB)
-            fm_res = self.face_mesh.process(rgb)
+            try:
+                fm_res = self.face_mesh.process(rgb)
+            except (RuntimeError, ValueError, cv2.error):
+                logger.debug("Face tracking failed for a camera frame", exc_info=True)
+                quality.is_usable = False
+                quality.reason = "Face tracking error"
+                return raw, normalized, quality, VisionFeatures(), None, []
             if fm_res.multi_face_landmarks:
                 face_lms = fm_res.multi_face_landmarks[0].landmark
 
             if self.hands is not None and face_lms is not None:
-                hd_res = self.hands.process(rgb)
-                if hd_res.multi_hand_landmarks:
-                    hand_lms_list = hd_res.multi_hand_landmarks
+                try:
+                    hd_res = self.hands.process(rgb)
+                    hand_lms_list = hd_res.multi_hand_landmarks or []
+                except (RuntimeError, ValueError, cv2.error):
+                    logger.debug("Hand tracking failed for a camera frame", exc_info=True)
 
         features = extract_features_from_landmarks(
             face_lms, hand_lms_list, raw.shape[1], raw.shape[0], quality=quality

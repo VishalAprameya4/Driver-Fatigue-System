@@ -6,7 +6,7 @@ Bidirectional USB Serial interface to the Arduino Uno CPS Node.
 Features:
 - Auto-discovers Arduino Uno / CH340 / USB-UART ports on Windows and Linux.
 - Handles Arduino Uno DTR reset delay (waits for UNO_READY handshake).
-- Parses 20 Hz 6-axis MPU6050 + debounced IR telemetry lines.
+- Parses 20 Hz 6-axis MPU6050 telemetry with optional legacy IR data.
 - Runs a complementary filter for smooth continuous steering roll/pitch angles
   plus zero-offset calibration, deadzone, and EMA smoothing.
 - Measures real round-trip communication latency via PING/PONG.
@@ -31,7 +31,7 @@ except ImportError:  # pragma: no cover
 class HardwareTelemetry:
     uno_connected: bool = False
     port_name: str = "DISCONNECTED"
-    ir_present: bool = False
+    ir_present: Optional[bool] = None
     mpu_healthy: bool = False
     steering_input: float = 0.0     # -1.0 (left) .. +1.0 (right), from MPU tilt/virtual fallback
     mpu_roll_deg: float = 0.0       # calibrated roll angle
@@ -89,6 +89,7 @@ class HardwareSerialManager:
         self._filter_roll = 0.0
         self._filter_pitch = 0.0
         self._filter_initialized = False
+        self._auto_zero_done = False
         self._zero_roll = 0.0
         self._zero_pitch = 0.0
         self._smoothed_steer = 0.0
@@ -97,6 +98,7 @@ class HardwareSerialManager:
 
         # Watchdog & ping state
         self._last_rx_ts = 0.0
+        self._port_opened_ts = 0.0
         self._ever_connected = False
         self._last_ping_ts = 0.0
         self._ping_seq = 0
@@ -131,11 +133,25 @@ class HardwareSerialManager:
         with self._lock:
             self._desired_mode = normalized
 
-    def calibrate_zero(self) -> dict:
+    def _capture_steering_zero(self) -> None:
+        self._zero_roll = self._filter_roll
+        self._zero_pitch = self._filter_pitch
+        self._smoothed_steer = 0.0
+        self._state.steering_input = 0.0
+        self._state.mpu_roll_deg = 0.0
+        self._state.mpu_pitch_deg = 0.0
+        self._auto_zero_done = True
+
+    def calibrate_zero(self) -> Optional[dict]:
         with self._lock:
-            self._zero_roll = self._filter_roll
-            self._zero_pitch = self._filter_pitch
-            self._smoothed_steer = 0.0
+            if (
+                self._conn is None
+                or not self._state.mpu_healthy
+                or self._last_sample_ts is None
+                or time.time() - self._last_sample_ts > self.timeout_s
+            ):
+                return None
+            self._capture_steering_zero()
             self._pending_commands.append("CMD:CAL")
             return {"zero_roll": round(self._zero_roll, 2), "zero_pitch": round(self._zero_pitch, 2)}
 
@@ -170,6 +186,7 @@ class HardwareSerialManager:
                 self._state.virtual_steer_active = False
                 if not self._state.mpu_healthy:
                     self._state.fault_reason = "MPU6050 I2C read failure on Arduino Uno"
+                    self._state.steering_input = 0.0
                     if self._virtual_steer is not None:
                         self._state.steering_input = self._virtual_steer
                         self._state.virtual_steer_active = True
@@ -214,22 +231,28 @@ class HardwareSerialManager:
         if not port:
             return False
         try:
-            conn = serial.Serial(port, self.baud, timeout=0.1)
+            self._conn = serial.Serial(port, self.baud, timeout=0.1, write_timeout=0.2)
+            with self._lock:
+                self._port_opened_ts = time.time()
+                self._last_rx_ts = 0.0
+                self._last_sample_ts = None
+                self._filter_initialized = False
+                self._smoothed_steer = 0.0
+                self._state.mpu_healthy = False
+                self._state.serial_rtt_ms = None
+                self._pending_pings.clear()
+                self._last_sent_mode = None
             # Arduino Uno resets on DTR open; wait briefly for UNO_READY
             deadline = time.time() + 2.5
             while time.time() < deadline and not self._stop_event.is_set():
-                line = conn.readline().decode("utf-8", errors="ignore").strip()
+                line = self._conn.readline().decode("utf-8", errors="ignore").strip()
                 if line == "UNO_READY" or line.startswith("TEL,"):
-                    self._conn = conn
                     with self._lock:
                         self._state.port_name = port
-                        self._last_rx_ts = time.time()
-                        self._ever_connected = True
                     if line.startswith("TEL,"):
                         self.ingest_line(line)
                     return True
             # Accept port even if boot text scrolled past, wait for TEL
-            self._conn = conn
             with self._lock:
                 self._state.port_name = port
             return True
@@ -290,7 +313,8 @@ class HardwareSerialManager:
 
             # Watchdog reconnect if stalled
             with self._lock:
-                stalled = self._last_rx_ts > 0 and (now - self._last_rx_ts) > (self.timeout_s * 2.5)
+                last_activity = self._last_rx_ts or self._port_opened_ts
+                stalled = now - last_activity > self.timeout_s * 2.5
             if stalled:
                 self._close_serial()
                 time.sleep(0.5)
@@ -310,7 +334,6 @@ class HardwareSerialManager:
                 sent_at = self._pending_pings.pop(token, None)
                 if sent_at is not None:
                     self._state.serial_rtt_ms = round((ts - sent_at) * 1000.0, 1)
-                self._last_rx_ts = ts
             return
 
         if not line.startswith("TEL,"):
@@ -322,7 +345,8 @@ class HardwareSerialManager:
 
         try:
             _seq = int(parts[1])
-            ir_flag = int(parts[2]) == 1
+            ir_value = int(parts[2])
+            ir_present = None if ir_value == -1 else ir_value == 1
             mpu_ok = int(parts[3]) == 1
             ax_raw, ay_raw, az_raw = int(parts[4]), int(parts[5]), int(parts[6])
             gx_raw, gy_raw, gz_raw = int(parts[7]), int(parts[8]), int(parts[9])
@@ -340,7 +364,7 @@ class HardwareSerialManager:
             self._last_rx_ts = ts
             self._ever_connected = True
             self._state.packets_rx += 1
-            self._state.ir_present = ir_flag
+            self._state.ir_present = ir_present
             self._state.mpu_healthy = mpu_ok
             self._state.ax_g = round(ax_g, 3)
             self._state.ay_g = round(ay_g, 3)
@@ -353,7 +377,7 @@ class HardwareSerialManager:
                 dt = 0.05 if self._last_sample_ts is None else max(0.005, min(0.2, ts - self._last_sample_ts))
                 self._last_sample_ts = ts
 
-                roll_acc = math.degrees(math.atan2(ay_g, az_g if abs(az_g) > 1e-4 else 1e-4))
+                roll_acc = math.degrees(math.atan2(ay_g, az_g))
                 pitch_acc = math.degrees(math.atan2(-ax_g, math.sqrt(ay_g * ay_g + az_g * az_g) + 1e-6))
 
                 if not self._filter_initialized:
@@ -361,10 +385,15 @@ class HardwareSerialManager:
                     self._filter_pitch = pitch_acc
                     self._filter_initialized = True
                 else:
-                    self._filter_roll = 0.96 * (self._filter_roll + gx_dps * dt) + 0.04 * roll_acc
+                    predicted_roll = self._filter_roll + gx_dps * dt
+                    roll_error = math.remainder(roll_acc - predicted_roll, 360.0)
+                    self._filter_roll = math.remainder(predicted_roll + 0.04 * roll_error, 360.0)
                     self._filter_pitch = 0.96 * (self._filter_pitch + gy_dps * dt) + 0.04 * pitch_acc
 
-                cal_roll = self._filter_roll - self._zero_roll
+                if ir_present is None and not self._auto_zero_done:
+                    self._capture_steering_zero()
+
+                cal_roll = math.remainder(self._filter_roll - self._zero_roll, 360.0)
                 cal_pitch = self._filter_pitch - self._zero_pitch
 
                 self._state.raw_roll_deg = round(self._filter_roll, 2)
