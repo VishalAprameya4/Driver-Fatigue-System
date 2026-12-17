@@ -1,10 +1,21 @@
-fastapi>=0.111.0
-uvicorn[standard]>=0.30.0
-websockets>=12.0
-pyserial>=3.5
-opencv-python>=4.9.0,<4.12.0
-mediapipe>=0.10.18,<0.10.30
-numpy>=1.26.0,<2.0.0
-requests>=2.31.0
-pytest>=8.0.0
-httpx>=0.27.0
+# Use 64-bit Python 3.11 for the tested Windows setup.
+# Backend, WebSocket telemetry, and Arduino USB serial
+fastapi==0.168.0
+uvicorn[standard]==0.56.0
+websockets==17.4
+pyserial==3.5
+
+# MediaPipe Face Mesh and Hands use the legacy solutions API.
+# opencv-contrib-python already provides cv2. Use one OpenCV wheel.
+mediapipe==0.10.21
+opencv-contrib-python==4.11.0.86
+numpy==1.26.4
+# MediaPipe depends on JAX. This release supports NumPy 1.26.
+jax==0.7.1
+
+# SOS provider HTTP requests
+requests==2.34.2
+
+# Backend integration tests
+pytest==9.2.0
+httpx==0.29.0

@@ -102,6 +102,19 @@ export function useTelemetrySocket() {
 
     connect()
 
+    return () => {
+      mountedRef.current = false
+      clearInterval(watchdog)
+      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current)
+      const ws = wsRef.current
+      wsRef.current = null
+      ws?.close()
+    }
+  }, [sendCommand])
+
+  const sessionActive = data?.session_active === true
+  useEffect(() => {
+    if (!sessionActive) return
     const geolocation = navigator.geolocation
     let locationActive = true
     let locationTimer
@@ -126,14 +139,8 @@ export function useTelemetrySocket() {
     return () => {
       locationActive = false
       clearInterval(locationTimer)
-      mountedRef.current = false
-      clearInterval(watchdog)
-      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current)
-      const ws = wsRef.current
-      wsRef.current = null
-      ws?.close()
     }
-  }, [sendCommand])
+  }, [sessionActive, sendCommand])
 
   return { data, wsConnected, error, sendCommand }
 }

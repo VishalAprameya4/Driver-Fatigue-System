@@ -4,13 +4,9 @@ import {
   CheckCircle2,
   ClipboardList,
   Download,
-  MapPin,
-  MessageSquare,
   PhoneCall,
-  Radio,
   RefreshCw,
   RotateCcw,
-  Send,
   ShieldAlert,
   Sliders,
   X,
@@ -253,75 +249,42 @@ function DispatchStatus({ value }) {
   return <span className={`sos-channel-state ${tone}`}>{labels[value] ?? value ?? labels.STANDBY}</span>
 }
 
-export function EmergencyModal({ emergency, fatigueScore, vehicle, onCancelSos }) {
-  if (!emergency || (emergency.state !== 'COUNTDOWN' && emergency.state !== 'DISPATCHED')) return null
+export function EmergencyNotice({ emergency, vehicle, onCancelSos }) {
+  if (!emergency || !['COUNTDOWN', 'DISPATCHED'].includes(emergency.state)) return null
 
   const countdown = emergency.state === 'COUNTDOWN'
   const test = emergency.incident_id?.startsWith('TEST-')
   const demo = emergency.incident_id?.startsWith('DEMO-')
-  const status = (value, configured) => countdown ? (configured ? 'PENDING' : 'NOT_CONFIGURED') : value
-  const vehicleStatus = vehicle?.parked_safely ? 'Parked on shoulder' : `${(vehicle?.speed_kmh ?? 0).toFixed(0)} km/h`
+  const title = test ? 'Test SOS' : demo ? 'Demo SOS' : countdown ? 'SOS countdown' : 'SOS dispatched'
 
   return (
-    <div className="fixed inset-0 z-[55] bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
-      <section role="dialog" aria-modal="true" aria-labelledby="sos-incident-title" className="glass-card-bright sos-incident">
-        <header className="sos-incident-head">
-          <span className="sos-alert-icon"><AlertOctagon size={22} aria-hidden="true" /></span>
-          <div>
-            <h2 id="sos-incident-title">{test ? 'Test SOS' : demo ? 'Demo SOS' : countdown ? 'SOS countdown' : 'SOS activated'}</h2>
-            <p>{countdown ? 'Driver unresponsive' : emergency.incident_id}</p>
-          </div>
-          {countdown && <span className="sos-countdown metric-val">{(emergency.countdown_remaining_s ?? 0).toFixed(1)}<small>s</small></span>}
-        </header>
-
-        {!test && (
-          <div className="sos-location">
-            <MapPin size={17} aria-hidden="true" />
-            <div>
-              <strong>{emergency.location_label || 'Location unavailable'}</strong>
-              <span>{vehicleStatus} · Fatigue {Math.round(fatigueScore ?? 0)}/100</span>
-            </div>
-          </div>
+    <aside className="panel sos-notice" aria-label="SOS status">
+      <div className="sos-notice-heading">
+        <strong role="status"><AlertOctagon size={16} aria-hidden="true" /> {title}</strong>
+        {countdown && <span className="metric-val">{Math.ceil(emergency.countdown_remaining_s ?? 0)} s</span>}
+      </div>
+      <p>{test ? 'Configured contact test' : vehicle?.parked_safely ? 'Parked on shoulder' : 'Safe parking in progress'}</p>
+      {!countdown && (
+        <div className="sos-notice-channel">
+          <span>Emergency contact call</span>
+          <DispatchStatus value={emergency.contact_call_status} />
+        </div>
+      )}
+      <details>
+        <summary>Location and delivery details</summary>
+        <p>{emergency.location_label || 'Location unavailable'}</p>
+        {!countdown && (
+          <dl className="sos-channels">
+            <div><dt>Driver call</dt><dd><DispatchStatus value={emergency.driver_call_status} /></dd></div>
+            <div><dt>Contact SMS</dt><dd><DispatchStatus value={emergency.contact_sms_status} /></dd></div>
+            <div><dt>Telegram</dt><dd><DispatchStatus value={emergency.telegram_status} /></dd></div>
+          </dl>
         )}
-
-        <dl className="sos-channels">
-          <div>
-            <dt><PhoneCall size={16} aria-hidden="true" /><span>Emergency contact<small>{emergency.emergency_contact_name}</small></span></dt>
-            <dd><DispatchStatus value={status(emergency.contact_call_status, emergency.contact_call_configured)} /></dd>
-          </div>
-          <div>
-            <dt><PhoneCall size={16} aria-hidden="true" /><span>Driver phone<small>{emergency.driver_name}</small></span></dt>
-            <dd><DispatchStatus value={status(emergency.driver_call_status, emergency.driver_call_configured)} /></dd>
-          </div>
-          <div>
-            <dt><MessageSquare size={16} aria-hidden="true" /><span>Emergency contact SMS</span></dt>
-            <dd><DispatchStatus value={status(emergency.contact_sms_status, emergency.contact_sms_configured ?? emergency.contact_call_configured)} /></dd>
-          </div>
-          <div>
-            <dt><Send size={16} aria-hidden="true" /><span>Telegram</span></dt>
-            <dd><DispatchStatus value={status(emergency.telegram_status, emergency.telegram_configured)} /></dd>
-          </div>
-          <div>
-            <dt><Radio size={16} aria-hidden="true" /><span>112 / Highway patrol</span></dt>
-            <dd><span className="sos-channel-state">Simulation</span></dd>
-          </div>
-        </dl>
-
-        {emergency.dispatch_log?.length > 0 && (
-          <details className="sos-log">
-            <summary>Dispatch log</summary>
-            <ul>{emergency.dispatch_log.map((line, i) => <li key={i}>{line}</li>)}</ul>
-          </details>
-        )}
-
-        <footer className="sos-actions">
-          <button type="button" onClick={onCancelSos} className="sos-button sos-button-primary">
-            <CheckCircle2 size={17} aria-hidden="true" />
-            {countdown ? 'Cancel SOS · I’m awake' : 'Acknowledge and close'}
-          </button>
-        </footer>
-      </section>
-    </div>
+      </details>
+      <button type="button" onClick={onCancelSos} className="sos-button sos-button-primary">
+        {countdown ? 'Cancel SOS · I’m awake' : 'Close SOS notice'}
+      </button>
+    </aside>
   )
 }
 

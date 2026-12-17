@@ -12,7 +12,7 @@ REM --- 1. Ensure Backend Python Virtual Environment ---
 if not exist "backend\.venv\Scripts\python.exe" (
     echo [1/4] Creating Python virtual environment in backend\.venv...
     where py >nul 2>&1
-    if %errorlevel%==0 (
+    if not errorlevel 1 (
         py -3.11 -m venv "backend\.venv" 2>nul
     )
     if not exist "backend\.venv\Scripts\python.exe" (
@@ -23,7 +23,7 @@ if not exist "backend\.venv\Scripts\python.exe" (
         )
     )
     if not exist "backend\.venv\Scripts\python.exe" (
-        echo [ERROR] Could not create Python venv. Please install Python 3.11+.
+        echo [ERROR] Could not create Python venv. Please install 64-bit Python 3.11.
         pause
         exit /b 1
     )
@@ -46,7 +46,7 @@ if errorlevel 1 (
 REM --- 2. Ensure Frontend Node Modules (Windows native binaries) ---
 where npm >nul 2>&1
 if errorlevel 1 (
-    echo [ERROR] Node.js / npm not found in PATH. Please install Node.js 18+.
+    echo [ERROR] Node.js / npm not found in PATH. Please install Node.js 22 LTS.
     pause
     exit /b 1
 )
@@ -54,7 +54,7 @@ if errorlevel 1 (
 if not exist "frontend\node_modules\@esbuild\win32-x64" (
     echo [2/4] Installing frontend dependencies for Windows...
     pushd "frontend"
-    call npm install
+    call npm ci
     if errorlevel 1 (
         popd
         echo [ERROR] Frontend npm install failed.
@@ -87,6 +87,12 @@ if errorlevel 1 (
 echo.
 echo Waiting for backend and dashboard to come online...
 powershell -NoProfile -Command "$deadline = (Get-Date).AddSeconds(60); while ((Get-Date) -lt $deadline) { $okB=$false; $okF=$false; try { if ((Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:8000/api/health' -TimeoutSec 1).StatusCode -eq 200) { $okB=$true } } catch {}; try { if ((Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:5173' -TimeoutSec 1).StatusCode -eq 200) { $okF=$true } } catch {}; if ($okB -and $okF) { exit 0 }; Start-Sleep -Milliseconds 600 }; exit 1"
+
+if errorlevel 1 (
+    echo [ERROR] Backend or dashboard did not start. Check the server windows for details.
+    pause
+    exit /b 1
+)
 
 echo Opening SEE Dashboard in your default browser...
 start "" "http://localhost:5173"

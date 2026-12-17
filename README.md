@@ -22,9 +22,28 @@ Flash `firmware/uno_cps_node/uno_cps_node.ino` to your **Arduino Uno** via Ardui
 
 ---
 
-Hold the steering unit still in its intended straight-ahead position when starting the backend. The software uses the first healthy MPU6050 reading as the steering center. After moving or remounting the sensor, open **Calibrate** in the dashboard and select **Center Steering** while holding it still at the new center. Steering uses roll around the MPU6050’s X axis. If left and right are reversed, set `SEE_MPU_INVERT=1` in `backend/.env` and restart the backend.
+Hold the steering unit still in its intended straight-ahead position when pressing **Start monitoring**. The software uses the first healthy MPU6050 reading as the steering center. After moving or remounting the sensor, open **Calibrate** in the dashboard and select **Center Steering** while holding it still at the new center. Steering uses roll around the MPU6050’s X axis. If left and right are reversed, set `SEE_MPU_INVERT=1` in `backend/.env` and restart the backend.
 
 ## 2. Running the System
+
+Install **64-bit Python 3.11**, **Node.js 22 LTS** (includes npm), and **Git**. For the physical hardware on Windows, use the Windows launcher so the backend can access the laptop webcam and Arduino COM port. Use Arduino IDE to upload the Uno sketch if the board needs flashing.
+
+The GitHub repository is private. Clone it using a GitHub account with access:
+
+```bash
+git clone https://github.com/VishalAprameya4/Driver-Fatigue-System.git
+cd Driver-Fatigue-System
+```
+
+The Windows launcher installs the Python and npm dependencies. For an explicit install from the repository root in PowerShell:
+
+```powershell
+py -3.11 -m venv backend/.venv
+.\backend\.venv\Scripts\python.exe -m pip install -r requirements.txt
+npm.cmd ci --prefix frontend
+```
+
+SOS provider credentials and phone numbers must be configured on each laptop. Git does not include `backend/.env`. See [Emergency Communication Setup](#3-emergency-communication-setup-optional).
 
 ### One-Click Launch (Recommended)
 - **Windows:** Double-click **[LAUNCH_SEE_CPS.bat](LAUNCH_SEE_CPS.bat)** in File Explorer. It automatically sets up dependencies if needed, launches the FastAPI backend and React/3D frontend, waits for both to come online, and opens `http://localhost:5173` directly in your browser.
@@ -54,7 +73,7 @@ Backend exposes:
   ```bash
   bash start_frontend.sh
   ```
-Open `http://localhost:5173`.
+Open `http://localhost:5173` and select **Start monitoring**. The camera, Arduino serial link, simulation and automatic alerts stay idle until then.
 
 ---
 
@@ -74,7 +93,7 @@ Open **SOS setup** in the dashboard to configure the current session, or copy `b
 
 ## 4. Bench Checks
 
-- Calibrate with eyes open and look straight ahead. Under continuous usable tracking, holding eyes closed for about 0.45 s triggers the critical alert and buzzer. A normal blink should leave the critical alert off. Simulated roadside parking starts after a further 2 s of confirmed critical cues.
+- Calibrate with eyes open and look straight ahead. With usable tracking, close your eyes for about 2 s to verify quiet autopilot. Reopen them before 5 s to verify immediate return to manual steering and no SOS. For a sustained closure of about 5 s, verify the continuous buzzer, simulated roadside parking and the SOS countdown in the side panel. The configured call is requested after the 10 s countdown if the driver remains unresponsive. Use the sleep demo for a test-labelled call to a configured contact. Camera and serial faults show on the dashboard without sounding the Uno buzzer.
 - Disconnect the Uno to verify steering returns to neutral and the dashboard reports degraded mode. Reconnect it and verify that steering resumes. If the mount shifted, select **Center Steering** again. Upload the updated sketch to enable the buzzer command timeout.
 - Cover or disconnect the camera to verify the dashboard reports degraded mode. Uncover or reconnect it and confirm the live feed recovers. Use the test/demo SOS flow for bench runs.
 
@@ -82,7 +101,7 @@ Open **SOS setup** in the dashboard to configure the current session, or copy `b
 
 1. **Physical MPU6050 Steering Control**: 20 Hz complementary-filtered roll angle + zero calibration + deadzone + EMA smoothing controls the 3D ego car directly (fatigue never injects artificial wobble).
 2. **3D Highway Digital Twin**: 3-lane highway + emergency shoulder, dynamic NPC traffic, forward AEB radar, side merge-gap radar, steering wheel HUD, speedometer, brake & hazard lights, and side-by-side live MJPEG camera feed.
-3. **Autonomous Safe Roadside Parking**: Persistent `CRITICAL` fatigue engages hazard lights, slows down, scans right-lane traffic clearances (yielding if blocked), merges lane-by-lane to the roadside shoulder, and brakes smoothly to `0 km/h` (`PARKED_SAFE`).
-4. **Closed-Loop Driver Response Verification**: Intervention latches until the driver sustains `4.0 s` of alert eye/pose checks **and** clicks **Resume Manual Control**.
-5. **Automated eCall / SOS**: Persistent unresponsiveness starts a `10 s` voice + buzzer countdown before triggering simulated 112 dispatch + configured Telegram/Twilio alerts with GPS location.
+3. **Autonomous Safe Roadside Parking**: Five seconds of confirmed eye closure engages the continuous buzzer and hazard lights, slows down, scans right-lane traffic clearances (yielding if blocked), merges lane-by-lane to the roadside shoulder, and brakes smoothly to `0 km/h` (`PARKED_SAFE`).
+4. **Closed-Loop Driver Response Verification**: After sustained sleep, parking remains latched until the driver sustains `4.0 s` of alert eye/pose checks **and** clicks **Resume Manual Control**.
+5. **Automated eCall / SOS**: Sustained sleep starts a `10 s` countdown, then requests configured Exotel or Twilio calls and optional Telegram notifications. Public 112 dispatch is simulated.
 6. **Adaptive Calibration & Fault Tolerance**: 8 s driver baseline (EAR, MAR, head pose), MPU steering centering, webcam-based driver presence, camera/serial watchdogs (`DEGRADED` mode), real `PING/PONG` RTT latency, and CSV/JSON black-box trip export.

@@ -68,6 +68,7 @@ class FusionResult:
     persistent_critical_s: float
     contributing_factors: list[dict] = field(default_factory=list)
     alert_messages: list[str] = field(default_factory=list)
+    sleep_assist: bool = False
 
 
 WEIGHTS = {
@@ -85,6 +86,8 @@ WARNING_THRESHOLD = 50.0
 CRITICAL_THRESHOLD = 75.0
 ESCALATE_DWELL_S = 2.5
 DEESCALATE_DWELL_S = 6.0
+SLEEP_ASSIST_S = 2.0
+SLEEP_EMERGENCY_S = 5.0
 
 
 class FusionEngine:
@@ -93,8 +96,7 @@ class FusionEngine:
         self.current_state = DriverRiskState.NO_DRIVER
         self._pending_state: Optional[DriverRiskState] = None
         self._pending_since: Optional[float] = None
-        self._microsleep_hold_until = 0.0
-        self._critical_since: Optional[float] = None
+        self._sleep_assist = False
         self._camera_bad_since: Optional[float] = None
         self._ir_disagree_since: Optional[float] = None
         self._no_driver_since: Optional[float] = None
@@ -161,8 +163,6 @@ class FusionEngine:
         # Camera fault forces DEGRADED (never falsely report SAFE when blind)
         if camera_fault:
             self.current_state = DriverRiskState.DEGRADED
-            self._critical_since = None
-            self._microsleep_hold_until = 0.0
             self._pending_state = None
             return FusionResult(
                 score=0.0,
@@ -173,6 +173,7 @@ class FusionEngine:
                 serial_fault=serial_fault,
                 mpu_fault=mpu_fault,
                 persistent_critical_s=0.0,
+                sleep_assist=self._sleep_assist,
                 contributing_factors=[{
                     "factor": "Camera Fault",
                     "value": 0.0,
@@ -188,7 +189,7 @@ class FusionEngine:
             if (now - self._no_driver_since) >= 2.5 or self.current_state == DriverRiskState.NO_DRIVER:
                 self.current_state = DriverRiskState.NO_DRIVER
                 self._pending_state = None
-                self._critical_since = None
+                self._sleep_assist = False
                 return FusionResult(
                     score=0.0,
                     state=DriverRiskState.NO_DRIVER,
@@ -238,38 +239,31 @@ class FusionEngine:
         if inp.is_drowsy_head_nod:
             alerts.append("Drowsy head-nod / slump detected")
 
-        # ── 2. Critical Single-Event Overrides ──
-        critical_cue = inp.face_valid and (inp.is_microsleep or (inp.is_drowsy_head_nod and composite >= 35.0))
-        if inp.face_valid and inp.is_microsleep:
-            self._microsleep_hold_until = max(self._microsleep_hold_until, now + 5.0)
-            alerts.insert(0, f"CRITICAL: Microsleep ({inp.eye_closed_duration_s:.1f}s closure)")
+        # Separate temporary steering takeover from confirmed sustained sleep.
+        closure_s = inp.eye_closed_duration_s if inp.face_valid and inp.is_eyes_closed else 0.0
+        if inp.face_valid:
+            self._sleep_assist = inp.is_eyes_closed and (self._sleep_assist or closure_s >= SLEEP_ASSIST_S)
+        sustained_sleep = closure_s >= SLEEP_EMERGENCY_S
+        head_nod_critical = inp.face_valid and not inp.is_eyes_closed and inp.is_drowsy_head_nod and composite >= 35.0
 
-        if critical_cue or now < self._microsleep_hold_until:
+        if sustained_sleep or head_nod_critical:
             self.current_state = DriverRiskState.CRITICAL
             self._pending_state = None
             composite = max(composite, CRITICAL_THRESHOLD)
+            if sustained_sleep:
+                alerts.insert(0, "Sustained sleep · pulling over")
+        elif (inp.face_valid and inp.is_eyes_closed) or self._sleep_assist:
+            self.current_state = DriverRiskState.DEGRADED if serial_fault or mpu_fault else DriverRiskState.CAUTION
+            self._pending_state = None
+            if self._sleep_assist:
+                alerts.insert(0, "Autopilot · open your eyes to resume steering")
         else:
             target = self._score_to_state(composite)
             if (serial_fault or mpu_fault) and target in (DriverRiskState.SAFE, DriverRiskState.CAUTION):
-                target = DriverRiskState.DEGRADED
-                self.current_state = target
+                self.current_state = DriverRiskState.DEGRADED
                 self._pending_state = None
             else:
                 self._apply_hysteresis(target, now)
-
-        # Track persistent critical unresponsiveness duration (only while unresponsive cues continue)
-        severe_unresponsive = (
-            self.current_state == DriverRiskState.CRITICAL
-            and inp.face_valid
-            and (inp.is_microsleep or inp.is_eyes_closed or inp.is_drowsy_head_nod)
-        )
-        if severe_unresponsive:
-            if self._critical_since is None:
-                self._critical_since = now
-            persistent_crit_s = round(now - self._critical_since, 2)
-        else:
-            self._critical_since = None
-            persistent_crit_s = 0.0
 
         return FusionResult(
             score=round(min(100.0, composite), 1),
@@ -279,7 +273,8 @@ class FusionEngine:
             camera_fault=camera_fault,
             serial_fault=serial_fault,
             mpu_fault=mpu_fault,
-            persistent_critical_s=persistent_crit_s,
+            persistent_critical_s=closure_s if sustained_sleep else 0.0,
+            sleep_assist=self._sleep_assist,
             contributing_factors=factors,
             alert_messages=alerts,
         )

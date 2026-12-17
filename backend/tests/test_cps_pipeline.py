@@ -517,6 +517,80 @@ def test_fusion_fault_tolerance_and_ir_consensus():
     assert res_cam.state == DriverRiskState.DEGRADED
 
 
+def test_live_eye_closure_drives_quiet_takeover_then_parking_and_phone_call():
+    from preprocessing import FrameQuality
+    from server import CpsOrchestrator
+    from vision import VisionFeatures
+
+    system = CpsOrchestrator(start_hardware=False)
+    system.emergency = EmergencyManager(
+        countdown_s=10,
+        twilio_account_sid="AC_mock",
+        twilio_auth_token="mock_token",
+        twilio_from_number="+15550001111",
+        emergency_contact_number="+15550002222",
+    )
+    system.vision = MagicMock(camera_open=True)
+    frames = [(step / 20, 0.10 if step < 55 or step >= 80 else 0.30) for step in range(520)]
+    snapshots = []
+    clock = types.SimpleNamespace(now=1000.0)
+    fake_time = types.SimpleNamespace(time=lambda: clock.now)
+
+    def advance(_seconds):
+        if len(snapshots) == len(frames):
+            system._stop_event.set()
+        else:
+            clock.now = 1000.0 + frames[len(snapshots)][0]
+
+    fake_time.sleep = advance
+    quality = FrameQuality(120.0, 100.0, True, "ok")
+
+    def frame():
+        seconds, ear = frames[len(snapshots)]
+        tracked = not 2.30 <= seconds < 2.75
+        return None, None, quality, VisionFeatures(ear=ear, valid=tracked, face_detected=tracked), None, []
+
+    def record(payload):
+        snapshots.append((payload, system.serial_mgr._desired_mode))
+
+    system.vision.read_and_process.side_effect = frame
+    system.blackbox.record_tick = record
+    with (
+        patch("server.time", fake_time),
+        patch("emergency.threading.Thread") as workers,
+        patch("emergency.requests.post", return_value=MagicMock(ok=True, status_code=201)) as post,
+    ):
+        system._loop()
+        workers.assert_called()
+        for worker in workers.call_args_list:
+            worker.kwargs["target"](*worker.kwargs["args"])
+
+    early, buzzer = snapshots[44]
+    assert early["vehicle"]["control_mode"] == "SLEEP_ASSIST"
+    assert early["emergency"]["state"] == "IDLE"
+    assert early["recovery"]["intervention_latched"] is False
+    assert buzzer == "SAFE"
+    assert snapshots[54][0]["vehicle"]["control_mode"] == "SLEEP_ASSIST"
+    resumed, buzzer = snapshots[56]
+    assert resumed["vehicle"]["control_mode"] == "MANUAL"
+    assert buzzer == "SAFE"
+    assert all(mode == "SAFE" for _, mode in snapshots[:180])
+    assert snapshots[179][0]["emergency"]["state"] == "IDLE"
+
+    critical, buzzer = next((state, mode) for state, mode in snapshots if state["emergency"]["state"] == "COUNTDOWN")
+    assert critical["timestamp"] == pytest.approx(1009.0, abs=0.06)
+    assert critical["vehicle"]["safe_park_active"]
+    assert critical["vehicle"]["hazard_lights"]
+    assert critical["emergency"]["incident_id"].startswith("SOS-")
+    assert buzzer == "CRITICAL"
+    assert snapshots[-1][0]["vehicle"]["parked_safely"]
+    assert snapshots[-1][0]["emergency"]["state"] == "DISPATCHED"
+    calls = [request for request in post.call_args_list if request.args[0].endswith("/Calls.json")]
+    assert len(calls) == 1
+    assert calls[0].kwargs["data"]["To"] == "+15550002222"
+    assert "may have fallen asleep" in calls[0].kwargs["data"]["Twiml"]
+
+
 def test_closed_loop_safe_parking_recovery_and_emergency():
     sim = HighwayVehicleSimulator()
     recovery = RecoveryManager(required_alert_s=4.0)
@@ -649,6 +723,16 @@ def test_fastapi_endpoints_and_websocket(monkeypatch):
         assert r.status_code == 200
         assert r.json()["status"] == "ok"
 
+        assert client.get("/api/state").json()["session_active"] is False
+        assert orchestrator._worker_thread is None
+        with client.websocket_connect("/ws/telemetry") as ws:
+            assert ws.receive_json()["session_active"] is False
+        assert not client.post("/api/command", json={"action": "set_demo_sleep", "enabled": True}).json()["ok"]
+        assert client.post("/api/command", json={"action": "start_session"}).json()["ok"]
+        worker = orchestrator._worker_thread
+        assert client.post("/api/command", json={"action": "start_session"}).json()["ok"]
+        assert orchestrator._worker_thread is worker
+
         cmd_r = client.post("/api/command", json={"action": "set_questionnaire", "kss": 7, "hours_slept": 4.5})
         assert cmd_r.status_code == 200
         assert cmd_r.json()["risk"] > 50.0
@@ -662,6 +746,9 @@ def test_fastapi_endpoints_and_websocket(monkeypatch):
 
         with client.websocket_connect("/ws/telemetry") as ws:
             msg = ws.receive_json()
+            if not msg["session_active"]:
+                msg = ws.receive_json()
+            assert msg["session_active"] is True
             assert "driver_state" in msg
             assert "vehicle" in msg
             assert "sensors" in msg

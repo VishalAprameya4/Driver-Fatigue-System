@@ -15,16 +15,16 @@ if [ ! -x "$VENV_DIR/bin/python" ]; then
   python3 -m venv "$VENV_DIR"
 fi
 
-if ! "$VENV_DIR/bin/python" -c "import fastapi, uvicorn, websockets, serial, cv2, numpy, requests" >/dev/null 2>&1; then
+if ! "$VENV_DIR/bin/python" -c "import fastapi, uvicorn, websockets, serial, cv2, mediapipe, numpy, requests; assert hasattr(mediapipe, 'solutions')" >/dev/null 2>&1; then
   echo "[2/4] Installing backend dependencies..."
   "$VENV_DIR/bin/pip" install -q --upgrade pip
-  "$VENV_DIR/bin/pip" install -q -r "$ROOT_DIR/backend/requirements.txt" || true
+  "$VENV_DIR/bin/pip" install -q -r "$ROOT_DIR/backend/requirements.txt"
 fi
 
 # 2. Ensure frontend Linux binaries exist
 if [ ! -d "$ROOT_DIR/frontend/node_modules/@esbuild/linux-x64" ]; then
   echo "[2/4] Installing frontend dependencies..."
-  (cd "$ROOT_DIR/frontend" && npm install)
+  (cd "$ROOT_DIR/frontend" && npm ci)
 fi
 
 cleanup() {
@@ -46,12 +46,18 @@ FRONT_PID=$!
 
 # 4. Wait until both respond, then open browser
 echo "Waiting for services to come online..."
+ready=false
 for _ in $(seq 1 60); do
   if curl -sf http://127.0.0.1:8000/api/health >/dev/null 2>&1 && curl -sf http://127.0.0.1:5173 >/dev/null 2>&1; then
+    ready=true
     break
   fi
   sleep 0.5
 done
+if ! "$ready"; then
+  echo "Backend or dashboard did not start. Check the output above." >&2
+  exit 1
+fi
 
 URL="http://localhost:5173"
 echo "Opening $URL ..."

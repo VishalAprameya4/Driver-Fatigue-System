@@ -30,6 +30,7 @@ class ControlMode(str, Enum):
     PARKED_STANDBY = "PARKED_STANDBY"
     MANUAL = "MANUAL"
     ASSISTED_LKA = "ASSISTED_LKA"
+    SLEEP_ASSIST = "SLEEP_ASSIST"
     AUTONOMOUS_BRAKE = "AUTONOMOUS_BRAKE"
     SAFE_PARK_SCAN = "SAFE_PARK_SCAN"
     SAFE_PARK_MERGE = "SAFE_PARK_MERGE"
@@ -201,6 +202,7 @@ class HighwayVehicleSimulator:
         persistent_critical_s: float,
         intervention_latched: bool,
         allow_manual_release: bool,
+        sleep_assist: bool = False,
     ) -> VehicleState:
         dt = max(0.01, min(0.1, dt))
         steer_in = max(-1.0, min(1.0, float(physical_steer)))
@@ -281,6 +283,14 @@ class HighwayVehicleSimulator:
                 effective_steer = max(-0.65, min(0.65, lat_err * 0.42))
                 dest_label = "Emergency Shoulder" if next_lane == 3 else f"Right Lane {next_lane + 1}"
                 safe_park_status = f"Gap clear — merging to {dest_label}"
+
+        elif sleep_assist:
+            self.control_mode = ControlMode.SLEEP_ASSIST
+            target_speed = self.warning_speed_cap_kmh
+            target_lane = min(2, current_lane)
+            lat_err = LANE_CENTERS[target_lane] - self.ego_x
+            effective_steer = max(-0.6, min(0.6, lat_err * 0.45))
+            lka_active = True
 
         elif risk_state == DriverRiskState.CRITICAL:
             self.control_mode = ControlMode.AUTONOMOUS_BRAKE

@@ -17,19 +17,23 @@ import EventTimeline from './components/EventTimeline'
 import {
   CalibrationModal,
   EmergencyConfigModal,
-  EmergencyModal,
+  EmergencyNotice,
   QuestionnaireModal,
   TripAnalysisModal,
 } from './components/Modals'
 
-function ConnectingScreen() {
+function ConnectingScreen({ ready, starting, startError, onStart }) {
   return (
     <main className="connecting-screen">
-      <div className="panel connecting-card" role="status">
-        <div className="brand-mark"><Activity size={22} /></div>
-        <h1>Connecting to SEE CPS</h1>
-        <p>Waiting for the telemetry server on port <span className="metric-val">8000</span>.</p>
-        <div className="connection-spinner" aria-hidden="true" />
+      <div className="panel connecting-card">
+        <div className="brand-mark"><Activity size={22} aria-hidden="true" /></div>
+        <h1>SEE Driver Safety</h1>
+        <p>Hold the steering model straight, then start monitoring.</p>
+        <button type="button" className="ui-button control-primary" disabled={!ready || starting} onClick={onStart}>
+          {starting ? 'Starting…' : 'Start monitoring'}
+        </button>
+        {!ready && <p role="status">Connecting to the backend…</p>}
+        {startError && <p role="alert">{startError}</p>}
       </div>
     </main>
   )
@@ -38,6 +42,8 @@ function ConnectingScreen() {
 export default function App() {
   const { data, wsConnected, error, sendCommand } = useTelemetrySocket()
   const [muted, setMuted] = useState(false)
+  const [starting, setStarting] = useState(false)
+  const [startError, setStartError] = useState(null)
   const [showCalModal, setShowCalModal] = useState(false)
   const [showKssModal, setShowKssModal] = useState(false)
   const [showTripModal, setShowTripModal] = useState(false)
@@ -60,7 +66,20 @@ export default function App() {
     [sendCommand]
   )
 
-  if (!data) return <ConnectingScreen />
+  async function startMonitoring() {
+    setStarting(true)
+    setStartError(null)
+    try {
+      const result = await sendCommand({ action: 'start_session' })
+      if (!result?.ok) setStartError(result?.message || 'Could not start monitoring.')
+    } finally {
+      setStarting(false)
+    }
+  }
+
+  if (!data?.session_active) {
+    return <ConnectingScreen ready={wsConnected || Boolean(data)} starting={starting} startError={startError} onStart={startMonitoring} />
+  }
 
   return (
     <div className="dashboard-shell">
@@ -98,18 +117,22 @@ export default function App() {
 
       <main className="dashboard-main">
         {error && !wsConnected && <p className="connection-error" role="status">{error}</p>}
-        <RecoveryBanner
-          recovery={data.recovery}
-          onAcknowledge={() => dispatchCommand({ action: 'acknowledge_recovery' })}
-        />
-        <AlertBanner alerts={data.active_alerts} />
-
         <section id="overview" className="overview-grid" aria-label="Simulation overview">
           <div className="dashboard-stack">
             <HighwaySim3D data={data} />
             <SimControlBar data={data} onSendCommand={dispatchCommand} />
           </div>
           <div className="dashboard-stack overview-monitor">
+            <EmergencyNotice
+              emergency={data.emergency}
+              vehicle={data.vehicle}
+              onCancelSos={() => dispatchCommand({ action: 'cancel_sos' })}
+            />
+            <RecoveryBanner
+              recovery={data.recovery}
+              onAcknowledge={() => dispatchCommand({ action: 'acknowledge_recovery' })}
+            />
+            <AlertBanner alerts={data.active_alerts} />
             <CameraFeedPanel data={data} onSendCommand={dispatchCommand} />
             <FatigueGauge score={data.fatigue_score} state={data.driver_state} />
           </div>
@@ -162,12 +185,6 @@ export default function App() {
       <TripAnalysisModal
         open={showTripModal}
         onClose={() => setShowTripModal(false)}
-      />
-      <EmergencyModal
-        emergency={data.emergency}
-        fatigueScore={data.fatigue_score}
-        vehicle={data.vehicle}
-        onCancelSos={() => dispatchCommand({ action: 'cancel_sos' })}
       />
     </div>
   )

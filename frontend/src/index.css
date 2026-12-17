@@ -481,24 +481,19 @@ button svg, .panel-icon svg, .rail-item svg { flex-shrink: 0; }
   .connection-spinner { animation: none; }
 }
 
-.sos-incident {
-  width: min(100%, 560px);
-  max-height: 92dvh;
-  overflow-y: auto;
-  padding: clamp(15px, 4vw, 25px);
-  border-top: 3px solid #d97364;
-  color: #f5f3ec;
+.sos-notice {
+  padding: 12px 14px;
+  display: grid;
+  gap: 8px;
+  font-size: .8rem;
 }
-.sos-incident-head { display: flex; align-items: center; gap: 12px; padding-bottom: 16px; border-bottom: 1px solid #f6efda24; }
-.sos-alert-icon { display: grid; flex: none; place-items: center; width: 40px; height: 40px; border: 1px solid #e78e8080; border-radius: 7px; color: #f4a899; }
-.sos-incident-head h2 { font: 700 1.8rem/1 var(--display); letter-spacing: .01em; }
-.sos-incident-head p { margin-top: 4px; color: #cdcbbf; font-size: .76rem; }
-.sos-countdown { margin-left: auto; color: #f4a899; font-size: 1.65rem; font-weight: 700; white-space: nowrap; }
-.sos-countdown small { margin-left: 3px; font-size: .9rem; }
-.sos-location { display: flex; align-items: flex-start; gap: 8px; padding-block: 13px; font-size: .85rem; }
-.sos-location svg { flex: none; color: #ebba77; }
-.sos-location strong { overflow-wrap: anywhere; }
-.sos-location span, .sos-channels small { display: block; margin-top: 2px; color: #c6c4b8; font-size: .73rem; }
+.sos-notice:not(.recovery-panel) { border-left: 3px solid #ba4e48; }
+.sos-notice-heading, .sos-notice-channel { display: flex; justify-content: space-between; gap: 8px; }
+.sos-notice-heading strong { display: flex; align-items: center; gap: 6px; }
+.sos-notice details { overflow-wrap: anywhere; }
+.sos-notice summary { cursor: pointer; }
+.sos-notice .sos-button { justify-self: start; }
+.sos-channels small { display: block; margin-top: 2px; color: #c6c4b8; font-size: .73rem; }
 .sos-channels { border-block: 1px solid #f6efda24; }
 .sos-channels > div { display: flex; align-items: center; justify-content: space-between; gap: 9px; padding: 9px 0; }
 .sos-channels > div + div { border-top: 1px solid #f6efda17; }

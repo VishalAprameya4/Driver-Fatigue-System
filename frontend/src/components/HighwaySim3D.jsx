@@ -17,6 +17,7 @@ const LANE_CENTERS = [-3.6, 0.0, 3.6, 7.4]
 const MODE_BADGE = {
   PARKED_STANDBY:   { label: 'STANDBY (NO DRIVER)', color: '#cbd5e1', bg: 'rgba(15,23,42,0.85)' },
   MANUAL:           { label: 'MANUAL CONTROL',      color: '#00FF87', bg: 'rgba(6,40,28,0.86)' },
+  SLEEP_ASSIST:     { label: 'AUTOPILOT', color: '#54D8C4', bg: 'rgba(8,45,42,0.88)' },
   ASSISTED_LKA:     { label: 'ASSISTED (LKA + CAP)',color: '#FB923C', bg: 'rgba(55,25,8,0.88)' },
   AUTONOMOUS_BRAKE: { label: 'AUTONOMOUS BRAKING',  color: '#F87171', bg: 'rgba(60,12,16,0.90)' },
   SAFE_PARK_SCAN:   { label: 'SAFE-PARK: YIELDING', color: '#F87171', bg: 'rgba(70,12,16,0.92)' },
@@ -627,7 +628,7 @@ function EgoCar({ telemetryRef, geos }) {
     }
 
     if (lkaGuidesRef.current) {
-      lkaGuidesRef.current.visible = v.control_mode === 'ASSISTED_LKA' || v.control_mode === 'DEGRADED_ASSIST'
+      lkaGuidesRef.current.visible = ['ASSISTED_LKA', 'DEGRADED_ASSIST', 'SLEEP_ASSIST'].includes(v.control_mode)
       lkaGuidesRef.current.position.x = LANE_CENTERS[Math.min(2, v.current_lane ?? 1)]
     }
   })

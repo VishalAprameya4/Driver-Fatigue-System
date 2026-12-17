@@ -37,7 +37,7 @@ export function useVoiceAlerts(data, muted) {
     const rec = data.recovery?.phase
 
     if (risk !== prevRiskRef.current) {
-      if (risk === 'CAUTION') {
+      if (risk === 'CAUTION' && !data.driver?.eyes_closed) {
         speak('Caution. Early fatigue indicators detected. Stay alert.')
       } else if (risk === 'WARNING') {
         speak('Warning. Elevated driver fatigue. Speed reduction and lane keeping assist engaged.', true)
@@ -64,7 +64,8 @@ export function useVoiceAlerts(data, muted) {
 
     if (sos !== prevSosRef.current) {
       if (sos === 'COUNTDOWN') {
-        speak('Driver unresponsive. SOS in ten seconds. Press cancel to stop the alert.', true)
+        const seconds = Math.ceil(data.emergency?.countdown_remaining_s ?? 10)
+        speak('Driver unresponsive. SOS in ' + seconds + ' seconds. Press cancel to stop the alert.', true)
       } else if (sos === 'DISPATCHED') {
         speak(/^(TEST|DEMO)-/.test(data.emergency?.incident_id || '') ? 'SOS test started.' : 'SOS activated.', true)
       } else if (sos === 'ABORTED' || sos === 'IDLE') {

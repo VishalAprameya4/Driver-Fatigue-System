@@ -1,6 +1,7 @@
 $ErrorActionPreference = "Stop"
 Set-Location "$PSScriptRoot\frontend"
 if (-Not (Test-Path "node_modules")) {
-    npm install
+    npm.cmd ci
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
-npm run dev
+npm.cmd run dev

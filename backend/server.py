@@ -11,6 +11,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 import json
+import logging
 import threading
 import time
 from typing import Optional
@@ -29,6 +30,8 @@ from recovery import RecoveryManager
 from temporal import TemporalAnalyzer
 from vehicle_sim import HighwayVehicleSimulator
 from vision import VisionProcessor
+
+logger = logging.getLogger(__name__)
 
 
 class CpsOrchestrator:
@@ -79,22 +82,29 @@ class CpsOrchestrator:
         self.trip_start = time.time()
 
         self._lock = threading.Lock()
+        self._lifecycle_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._worker_thread: Optional[threading.Thread] = None
         self._latest_state: dict = {}
         self._last_temporal_counts: dict = {}
 
     def start(self) -> None:
-        if self.start_hardware:
-            self.vision = VisionProcessor(
-                camera_index=settings.camera_index,
-                width=settings.camera_width,
-                height=settings.camera_height,
-            )
-            self.serial_mgr.start()
-        self._stop_event.clear()
-        self._worker_thread = threading.Thread(target=self._loop, name="CpsMainLoop", daemon=True)
-        self._worker_thread.start()
+        with self._lifecycle_lock:
+            if self._worker_thread and self._worker_thread.is_alive():
+                return
+            if self.start_hardware:
+                self.vision = VisionProcessor(
+                    camera_index=settings.camera_index,
+                    width=settings.camera_width,
+                    height=settings.camera_height,
+                )
+                self.serial_mgr.set_mode("SAFE")
+                self.serial_mgr.start()
+            self.trip_start = time.time()
+            self.blackbox.start_new_trip()
+            self._stop_event.clear()
+            self._worker_thread = threading.Thread(target=self._loop, name="CpsMainLoop", daemon=True)
+            self._worker_thread.start()
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -106,6 +116,17 @@ class CpsOrchestrator:
 
     def handle_command(self, cmd: dict) -> dict:
         action = str(cmd.get("action", "")).strip()
+        if action == "start_session":
+            try:
+                self.start()
+            except Exception:
+                logger.exception("Could not start the monitoring session")
+                return {"ok": False, "message": "Could not start monitoring. Check the backend console and retry."}
+            return {"ok": True, "message": "Monitoring started"}
+
+        if not self._worker_thread or not self._worker_thread.is_alive():
+            return {"ok": False, "message": "Start monitoring first"}
+
         if action == "center_steering":
             mpu_zero = self.serial_mgr.calibrate_zero()
             if mpu_zero is None:
@@ -266,7 +287,7 @@ class CpsOrchestrator:
             # Optional explicit demo sleep or virtual awake driver overrides
             if self.demo_sleep_override:
                 features.ear = 0.08
-                features.pitch = 26.0
+                features.pitch = 0.0
                 features.face_detected = True
                 features.valid = True
                 camera_open = True
@@ -368,6 +389,7 @@ class CpsOrchestrator:
                 persistent_critical_s=fusion_res.persistent_critical_s,
                 intervention_latched=rec_status.intervention_latched,
                 allow_manual_release=rec_status.manual_release_pulse,
+                sleep_assist=fusion_res.sleep_assist,
             )
 
             # 8. Emergency SOS Manager
@@ -382,17 +404,8 @@ class CpsOrchestrator:
                 is_demo=self.demo_sleep_override,
             )
 
-            # 9. Actuate Arduino Uno Physical Buzzer
-            if sos_status.state in ("COUNTDOWN", "DISPATCHED"):
-                self.serial_mgr.set_mode("EMERGENCY")
-            elif fusion_res.state == DriverRiskState.CRITICAL or veh_state.safe_park_active or veh_state.parked_safely:
-                self.serial_mgr.set_mode("CRITICAL")
-            elif fusion_res.state == DriverRiskState.WARNING or rec_status.intervention_latched:
-                self.serial_mgr.set_mode("WARNING")
-            elif fusion_res.state in (DriverRiskState.CAUTION, DriverRiskState.DEGRADED):
-                self.serial_mgr.set_mode("CAUTION")
-            else:
-                self.serial_mgr.set_mode("SAFE")
+            # 9. Only confirmed sustained sleep sounds the physical buzzer.
+            self.serial_mgr.set_mode("CRITICAL" if fusion_res.persistent_critical_s > 0 else "SAFE")
 
             # 10. Update Annotated MJPEG Stream
             if self.vision is not None:
@@ -416,6 +429,7 @@ class CpsOrchestrator:
             fatigue_hist, timeline = self.blackbox.get_recent_history()
             payload = {
                 "timestamp": t_start,
+                "session_active": True,
                 "trip_duration_s": round(t_start - self.trip_start, 1),
                 "driver_state": fusion_res.state.value,
                 "fatigue_score": fusion_res.score,
@@ -517,7 +531,7 @@ class CpsOrchestrator:
 
     def get_state(self) -> dict:
         with self._lock:
-            return dict(self._latest_state)
+            return dict(self._latest_state) if self._latest_state else {"timestamp": time.time(), "session_active": False}
 
     def get_summary(self) -> dict:
         with self._lock:
@@ -538,7 +552,6 @@ orchestrator = CpsOrchestrator(start_hardware=True)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    orchestrator.start()
     try:
         yield
     finally:
