@@ -239,14 +239,16 @@ function DispatchStatus({ value }) {
     SENT: 'Sent',
     CONFIGURED: 'Configured',
     SHARED_NUMBER: 'Shares contact’s call',
+    SKIPPED: 'Skipped for this test',
     NOT_CONFIGURED: 'Not set up',
     'NOT_CONFIGURED (SIMULATED)': 'Not set up',
+    LOCATION_UNAVAILABLE: 'GPS unavailable',
     BLOCKED_PUBLIC_NUMBER: 'Blocked number',
     INVALID_NUMBER: 'Invalid number',
     ERROR: 'Request failed',
     UNCONFIRMED: 'Request unconfirmed',
   }
-  const failed = ['ERROR', 'INVALID_NUMBER', 'UNCONFIRMED'].includes(value) || value?.startsWith('FAILED') || value?.startsWith('BLOCKED')
+  const failed = ['ERROR', 'INVALID_NUMBER', 'LOCATION_UNAVAILABLE', 'UNCONFIRMED'].includes(value) || value?.startsWith('FAILED') || value?.startsWith('BLOCKED')
   const tone = failed ? 'error' : ['REQUESTED', 'SENT', 'CONFIGURED'].includes(value) ? 'okay' : value === 'SENDING' ? 'pending' : ''
   return <span className={`sos-channel-state ${tone}`}>{labels[value] ?? value ?? labels.STANDBY}</span>
 }
@@ -497,7 +499,7 @@ export function EmergencyConfigModal({ open, onClose, onSendCommand }) {
 
         {exotel && (
           <details className="sos-settings">
-            <summary>Exotel SMS <DispatchStatus value={status?.exotel_sms_ready || status?.exotel_test_sms_ready ? 'CONFIGURED' : 'NOT_CONFIGURED'} /></summary>
+            <summary>Exotel live SMS <DispatchStatus value={status?.exotel_sms_ready ? 'CONFIGURED' : 'NOT_CONFIGURED'} /></summary>
             <div className="sos-settings-fields">
               <div className="sos-field">
                 <label htmlFor="sos-exotel-sms-trial">Use Exotel’s default trial SMS on tests</label>
@@ -511,7 +513,7 @@ export function EmergencyConfigModal({ open, onClose, onSendCommand }) {
               {field('exotel_sms_entity_id', 'DLT entity ID')}
               {field('exotel_sms_template_id', 'DLT template ID')}
               {field('exotel_sms_body', 'Approved live SMS text')}
-              <p className="sos-help mt-2">Texts go to the emergency contact. Live alerts use the exact DLT-approved text.</p>
+              <p className="sos-help mt-2">Use the exact DLT-approved template. Include <code>{'https://maps.google.com/?q={#var#}'}</code> in the approved text to send the emergency contact a map link.</p>
             </div>
           </details>
         )}

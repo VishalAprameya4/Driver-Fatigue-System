@@ -9,6 +9,8 @@ REGIONS = {
     "singapore": "api.exotel.com",
 }
 TRIAL_SMS_BODY = "This is a test message powered by Exotel. Report abuse to +91808891888 -Exotel"
+GPS_MAP_URL = "https://maps.google.com/?q="
+GPS_SMS_VARIABLE = "{#var#}"
 
 
 def normalize_exophone(number: str) -> str:
@@ -69,7 +71,15 @@ class ExotelVoice:
             return False
         if is_test:
             return self.sms_trial == "on"
+        if GPS_SMS_VARIABLE in self.sms_body and (
+            not self.sms_uses_gps or self.sms_body.count(GPS_SMS_VARIABLE) != 1
+        ):
+            return False
         return all((self.sms_sender, self.sms_entity_id, self.sms_template_id, self.sms_body))
+
+    @property
+    def sms_uses_gps(self) -> bool:
+        return GPS_MAP_URL + GPS_SMS_VARIABLE in self.sms_body
 
     def request(self, recipient: str, *, is_test: bool) -> tuple[str, dict, tuple[str, str]]:
         api_host = REGIONS[self.region]
@@ -85,14 +95,21 @@ class ExotelVoice:
             (self.api_key, self.api_token),
         )
 
-    def sms_request(self, recipient: str, *, is_test: bool) -> tuple[str, dict, tuple[str, str]]:
+    def sms_request(
+        self, recipient: str, *, is_test: bool, gps_query: str = ""
+    ) -> tuple[str, dict, tuple[str, str]]:
         data = {"To": recipient}
         if is_test:
             data.update(From="EXOSMS", Body=TRIAL_SMS_BODY)
         else:
+            body = self.sms_body
+            if self.sms_uses_gps:
+                if not gps_query:
+                    raise ValueError("A current GPS fix is required for this SMS template.")
+                body = body.replace(GPS_MAP_URL + GPS_SMS_VARIABLE, GPS_MAP_URL + gps_query, 1)
             data.update(
                 From=self.sms_sender,
-                Body=self.sms_body,
+                Body=body,
                 DltEntityId=self.sms_entity_id,
                 DltTemplateId=self.sms_template_id,
             )

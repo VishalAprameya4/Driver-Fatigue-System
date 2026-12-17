@@ -102,21 +102,30 @@ export function useTelemetrySocket() {
 
     connect()
 
-    if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
+    const geolocation = navigator.geolocation
+    let locationActive = true
+    let locationTimer
+    if (geolocation) {
+      const refreshLocation = () => geolocation.getCurrentPosition(
         (pos) => {
+          if (!locationActive) return
           sendCommand({
             action: 'update_location',
             lat: pos.coords.latitude,
             lon: pos.coords.longitude,
+            captured_at_ms: pos.timestamp,
           })
         },
         () => {},
         { enableHighAccuracy: true, timeout: 6000 }
       )
+      refreshLocation()
+      locationTimer = setInterval(refreshLocation, 10_000)
     }
 
     return () => {
+      locationActive = false
+      clearInterval(locationTimer)
       mountedRef.current = false
       clearInterval(watchdog)
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current)

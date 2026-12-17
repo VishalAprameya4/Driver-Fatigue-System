@@ -77,7 +77,7 @@ def test_sos_calls_both_recipients_and_reports_partial_failure():
         ("Calls.json", "+15550003333"),
         ("Messages.json", "+15550002222"),
     }
-    assert "unresponsive" in by_destination[("Calls.json", "+15550002222")]["Twiml"]
+    assert "may have fallen asleep" in by_destination[("Calls.json", "+15550002222")]["Twiml"]
     assert "check the dashboard" in by_destination[("Calls.json", "+15550003333")]["Twiml"]
     assert state.contact_call_status == "FAILED (403)"
     assert state.driver_call_status == "REQUESTED"
@@ -245,6 +245,82 @@ def test_exotel_sends_the_correct_sms_to_the_emergency_contact(is_test):
         assert data["Body"] == "SEE driver fatigue alert. Please check the driver."
     assert state.contact_sms_status == "REQUESTED"
     assert state.driver_call_status == "NOT_CONFIGURED"
+
+
+@pytest.mark.parametrize(("is_test", "fix_age_s", "expected_status"), [
+    (False, 5, "SENDING"),
+    (False, 120, "LOCATION_UNAVAILABLE"),
+    (False, None, "LOCATION_UNAVAILABLE"),
+    (True, 5, "SENDING"),
+])
+def test_exotel_location_sms_uses_a_fresh_fix_only_during_live_sos(is_test, fix_age_s, expected_status):
+    emergency = EmergencyManager(
+        countdown_s=1,
+        voice_provider="exotel",
+        exotel=ExotelVoice(
+            account_sid="mock-account",
+            api_key="mock-key",
+            api_token="mock-token",
+            sms_trial="on",
+            sms_sender="SEEAPP",
+            sms_entity_id="1234567890",
+            sms_template_id="9876543210",
+            sms_body="Driver may have fallen asleep. Last GPS: https://maps.google.com/?q={#var#} - SEE",
+        ),
+        emergency_contact_number="+919000000101",
+        driver_phone_number="+919000000202",
+    )
+    inputs = dict(persistent_critical_s=10, parked_safely=True, driver_responsive=False,
+                  fatigue_score=90, vehicle_speed_kmh=0)
+    with patch("emergency.time.time", return_value=1000), patch.object(emergency, "_queue_delivery") as queue:
+        if fix_age_s is not None:
+            captured_at_ms = (1000 - fix_age_s) * 1000
+            emergency.update_location(12.123456, -77.654321, captured_at_ms=captured_at_ms)
+            emergency.update_location(1, 2, captured_at_ms=captured_at_ms - 1000)
+        with pytest.raises(ValueError, match="valid GPS coordinates"):
+            emergency.update_location(95, 0)
+        if is_test:
+            assert emergency.send_test_alert()["ok"]
+        else:
+            emergency.step(**inputs, ts=1000)
+            emergency.step(**inputs, ts=1001)
+        emergency.update_location(3, 4)
+        state = emergency.step(**inputs, ts=1002)
+
+    assert state.contact_sms_status == expected_status
+    if expected_status == "LOCATION_UNAVAILABLE":
+        queue.assert_not_called()
+        assert state.location_label == "Location unavailable"
+        return
+    channel, _, data, *_ = queue.call_args.args
+    queue.assert_called_once()
+    assert channel == "contact_sms_status"
+    assert data["To"] == "+919000000101"
+    if is_test:
+        assert data["Body"] == TRIAL_SMS_BODY
+        assert state.latitude is None
+    else:
+        assert data["Body"] == "Driver may have fallen asleep. Last GPS: https://maps.google.com/?q=12.123456,-77.654321 - SEE"
+        assert state.latitude == 12.123456
+
+
+def test_contact_only_test_skips_driver_and_telegram():
+    emergency = EmergencyManager(
+        voice_provider="exotel",
+        exotel=ExotelVoice("mock-account", "mock-key", "mock-token", "02255550101",
+                          test_flow_id="200", sms_trial="on"),
+        telegram_bot_token="unused",
+        telegram_chat_id="unused",
+        emergency_contact_number="+919000000101",
+        driver_phone_number="+919000000202",
+    )
+    with patch("emergency.threading.Thread") as workers:
+        assert emergency.send_test_alert(contact_only=True)["ok"]
+    assert workers.call_count == 2
+    assert [worker.kwargs["args"][0] for worker in workers.call_args_list] == [
+        "contact_call_status", "contact_sms_status",
+    ]
+    assert emergency.telegram_status == "SKIPPED"
 
 
 def test_arduino_uno_serial_parsing_and_steering():

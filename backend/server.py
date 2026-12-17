@@ -182,7 +182,7 @@ class CpsOrchestrator:
             return {"ok": True, "message": "Calibration reset to defaults"}
 
         if action == "test_emergency_alert":
-            res = self.emergency.send_test_alert()
+            res = self.emergency.send_test_alert(contact_only=cmd.get("contact_only") is True)
             if res["ok"]:
                 self.blackbox.log_event("Manual SOS test dispatch executed", "WARNING")
             return res
@@ -201,9 +201,12 @@ class CpsOrchestrator:
             return {"ok": False, "message": "Camera pipeline unavailable"}
 
         if action == "update_location":
-            self.emergency.update_location(
-                cmd.get("lat"), cmd.get("lon"), cmd.get("label")
-            )
+            try:
+                self.emergency.update_location(
+                    cmd.get("lat"), cmd.get("lon"), cmd.get("label"), captured_at_ms=cmd.get("captured_at_ms")
+                )
+            except ValueError as exc:
+                return {"ok": False, "message": str(exc)}
             return {"ok": True}
 
         if action == "update_emergency_config":

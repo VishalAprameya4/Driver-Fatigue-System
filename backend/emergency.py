@@ -19,10 +19,11 @@ import threading
 import time
 from typing import Optional
 import requests
-from exotel_voice import ExotelVoice
+from exotel_voice import ExotelVoice, GPS_MAP_URL
 
 
 BLOCKED_PUBLIC_EMERGENCY_NUMBERS = {"100", "101", "102", "108", "112", "911", "999", "000"}
+GPS_MAX_AGE_S = 60
 DELIVERY_CHANNELS = {
     "contact_call_status": "Emergency contact call",
     "driver_call_status": "Driver call",
@@ -118,9 +119,12 @@ class EmergencyManager:
         self.driver_name = driver_name
         self.driver_phone_number = driver_phone_number
         self.vehicle_id = vehicle_id
-        self.location_label = fallback_location_label
+        self.fallback_location_label = fallback_location_label
+        self.location_label = "Location unavailable"
         self.latitude: Optional[float] = None
         self.longitude: Optional[float] = None
+        self._location_captured_at = 0.0
+        self._dispatched_location: Optional[tuple[str, Optional[float], Optional[float]]] = None
 
         self._lock = threading.Lock()
         self.state = SosState.IDLE
@@ -148,17 +152,37 @@ class EmergencyManager:
             self.telegram_status = "STANDBY"
             self._delivery_statuses = dict.fromkeys(DELIVERY_CHANNELS, "STANDBY")
             self._dispatched_voice_provider = None
+            self._dispatched_location = None
             self._dispatch_token = None
             self.dispatch_log.clear()
 
-    def update_location(self, lat: Optional[float], lon: Optional[float], label: Optional[str] = None) -> None:
+    def update_location(
+        self, lat: Optional[float], lon: Optional[float], label: Optional[str] = None,
+        *, captured_at_ms: Optional[float] = None,
+    ) -> None:
+        if (
+            type(lat) not in (int, float) or not -90 <= lat <= 90
+            or type(lon) not in (int, float) or not -180 <= lon <= 180
+        ):
+            raise ValueError("Enter valid GPS coordinates.")
+        received_at = time.time()
+        captured_at = received_at
+        if captured_at_ms is not None:
+            if type(captured_at_ms) not in (int, float) or not 0 < captured_at_ms <= (received_at + 30) * 1000:
+                raise ValueError("Enter a valid GPS timestamp.")
+            captured_at = min(captured_at_ms / 1000, received_at)
         with self._lock:
+            if captured_at < self._location_captured_at:
+                return
             self.latitude = lat
             self.longitude = lon
-            if label:
-                self.location_label = label
-            elif lat is not None and lon is not None:
-                self.location_label = f"{lat:.5f}, {lon:.5f}"
+            self.location_label = label if isinstance(label, str) and label else f"{lat:.5f}, {lon:.5f}"
+            self._location_captured_at = captured_at
+
+    def _current_location(self) -> tuple[str, Optional[float], Optional[float]]:
+        if time.time() - self._location_captured_at <= GPS_MAX_AGE_S:
+            return self.location_label, self.latitude, self.longitude
+        return "Location unavailable", None, None
 
     def update_config(self, cfg: dict) -> None:
         if not isinstance(cfg, dict):
@@ -269,10 +293,10 @@ class EmergencyManager:
                 "driver_name": self.driver_name,
                 "driver_phone_masked": driver_masked,
                 "twilio_from_number": self.twilio_from_number,
-                "location_label": self.location_label,
+                "location_label": self._current_location()[0],
             }
 
-    def send_test_alert(self) -> dict:
+    def send_test_alert(self, *, contact_only: bool = False) -> dict:
         with self._lock:
             if self.state in (SosState.COUNTDOWN, SosState.DISPATCHED):
                 return {"ok": False, "message": "Close the current SOS before sending a test."}
@@ -282,7 +306,11 @@ class EmergencyManager:
             ):
                 return {"ok": False, "message": "Configure the Exotel test greeting or enable trial SMS before sending a test."}
             self.incident_id = f"TEST-{datetime.now().strftime('%H%M%S')}"
-            self._trigger_dispatch_locked(fatigue_score=85.0, speed_kmh=0.0, parked_safely=True, is_test=True)
+            if contact_only and _recipient(self.emergency_contact_number)[1] != "READY":
+                return {"ok": False, "message": "Add a valid emergency contact before sending a contact-only test."}
+            self._trigger_dispatch_locked(
+                fatigue_score=85.0, speed_kmh=0.0, parked_safely=True, is_test=True, contact_only=contact_only
+            )
             return {
                 "ok": True,
                 "message": "Test SOS started. See the call status for each recipient.",
@@ -346,6 +374,12 @@ class EmergencyManager:
             contact_configured = _recipient(self.emergency_contact_number)[1] == "READY"
             driver_configured = _recipient(self.driver_phone_number)[1] == "READY"
             provider = self._dispatched_voice_provider if self.state == SosState.DISPATCHED else self.voice_provider
+            if self.state == SosState.DISPATCHED and self._dispatched_location is not None:
+                location_label, latitude, longitude = self._dispatched_location
+            elif self._countdown_is_demo:
+                location_label, latitude, longitude = self.fallback_location_label, None, None
+            else:
+                location_label, latitude, longitude = self._current_location()
             return EmergencyStatus(
                 state=self.state.value,
                 countdown_remaining_s=round(remaining, 1),
@@ -355,9 +389,9 @@ class EmergencyManager:
                 simulated_112_status=self.simulated_112_status,
                 telegram_status=self.telegram_status,
                 twilio_status=self.twilio_status,
-                location_label=self.location_label,
-                latitude=self.latitude,
-                longitude=self.longitude,
+                location_label=location_label,
+                latitude=latitude,
+                longitude=longitude,
                 telegram_configured=bool(self.telegram_bot_token and self.telegram_chat_id),
                 twilio_configured=provider == "twilio" and self._twilio_ready() and (contact_configured or driver_configured),
                 voice_provider=provider,
@@ -373,7 +407,7 @@ class EmergencyManager:
             )
 
     def _trigger_dispatch_locked(
-        self, fatigue_score: float, speed_kmh: float, parked_safely: bool, is_test: bool = False
+        self, fatigue_score: float, speed_kmh: float, parked_safely: bool, is_test: bool = False, contact_only: bool = False
     ) -> None:
         self._dispatch_token = token = object()
         self._dispatched_voice_provider = self.voice_provider
@@ -381,12 +415,11 @@ class EmergencyManager:
         self.dispatched_at_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
         self.simulated_112_status = "SIMULATED_112_DISPATCHED"
 
-        loc_str = self.location_label
-        maps_url = (
-            f"https://maps.google.com/?q={self.latitude:.6f},{self.longitude:.6f}"
-            if (self.latitude is not None and self.longitude is not None)
-            else "GPS unavailable (Demo Mode)"
+        self._dispatched_location = (
+            (self.fallback_location_label, None, None) if is_test else self._current_location()
         )
+        loc_str, latitude, longitude = self._dispatched_location
+        gps_query = f"{latitude:.6f},{longitude:.6f}" if latitude is not None and longitude is not None else ""
         park_text = "Parked safely on roadside shoulder (0 km/h)" if parked_safely else f"Autonomous safe-park active ({speed_kmh:.0f} km/h)"
 
         self.dispatch_log.append(
@@ -401,11 +434,13 @@ class EmergencyManager:
             "fatigue_score": round(fatigue_score, 1),
             "park_text": park_text,
             "location": loc_str,
-            "maps_url": maps_url,
+            "maps_url": GPS_MAP_URL + gps_query if gps_query else "",
             "is_test": is_test,
         }
 
-        if self.telegram_bot_token and self.telegram_chat_id:
+        if contact_only:
+            self.telegram_status = "SKIPPED"
+        elif self.telegram_bot_token and self.telegram_chat_id:
             self.telegram_status = "SENDING"
             threading.Thread(
                 target=self._send_telegram,
@@ -417,19 +452,19 @@ class EmergencyManager:
             self.dispatch_log.append(f"[{self._utc_hms()}] Telegram Bot not configured — simulated contact alert")
 
         if self.voice_provider == "exotel":
-            self._dispatch_exotel_locked(is_test=is_test, token=token)
+            self._dispatch_exotel_locked(is_test=is_test, gps_query=gps_query, token=token, contact_only=contact_only)
         else:
-            self._dispatch_twilio_locked(payload, token)
+            self._dispatch_twilio_locked(payload, token, contact_only=contact_only)
 
     def _send_telegram(self, payload: dict, bot_token: str, chat_id: str, token: object) -> None:
+        location_text = "\n".join(filter(None, (payload["location"], payload["maps_url"])))
         text = (
             f"🚨 *SEE DRIVER EMERGENCY ALERT* ({payload['incident_id']})\n"
             f"• *Driver:* {payload['driver']} ({payload['vehicle']})\n"
-            f"• *Status:* Unresponsive / Deep Sleep Detected\n"
+            "• *Status:* Possible sleep detected. Driver did not respond to the alert.\n"
             f"• *Fatigue Score:* {payload['fatigue_score']}/100\n"
             f"• *Vehicle:* {payload['park_text']}\n"
-            f"• *Location:* {payload['location']}\n"
-            f"• *Map:* {payload['maps_url']}\n"
+            f"• *Location:* {location_text}\n"
             f"• *Time:* {payload['timestamp']}"
         )
         if payload["is_test"]:
@@ -457,7 +492,7 @@ class EmergencyManager:
                 self.telegram_status = "ERROR"
                 self.dispatch_log.append(f"[{self._utc_hms()}] Telegram request failed")
 
-    def _dispatch_twilio_locked(self, payload: dict, token: object) -> None:
+    def _dispatch_twilio_locked(self, payload: dict, token: object, *, contact_only: bool = False) -> None:
         contact, contact_status = _recipient(self.emergency_contact_number)
         driver, driver_status = _recipient(self.driver_phone_number)
         caller, _ = _recipient(self.twilio_from_number)
@@ -465,20 +500,24 @@ class EmergencyManager:
             contact_message = driver_message = "This is a test call from S E E. No action is needed."
             sms = f"SEE test alert ({payload['incident_id']}). No action is needed."
         else:
+            location = (
+                f"Last reported GPS: {payload['location']}" if payload["maps_url"] else payload["location"]
+            )
             contact_message = (
-                f"This is an automated alert from S E E. "
-                f"{payload['driver']} in vehicle {payload['vehicle']} is unresponsive. "
-                f"{payload['park_text']}. Last reported location: {payload['location']}."
+                "This is an urgent alert from S E E Driver Safety. "
+                f"The system detected signs that {payload['driver']} may have fallen asleep at the wheel "
+                "and did not respond to the alert. If it is safe to do so, please check on the driver right away. "
+                f"Vehicle {payload['vehicle']}. {payload['park_text']}. {location}."
             )
             driver_message = (
-                "This is S E E, your driver safety system. A fatigue alert has been triggered. "
+                "This is S E E, your driver safety system. We detected signs you may have fallen asleep at the wheel. "
                 "If you are able to respond safely, check the dashboard."
             )
             sms = (
-                f"SEE EMERGENCY ({payload['incident_id']}): {payload['driver']} unresponsive. "
-                f"Score {payload['fatigue_score']}/100. {payload['park_text']}. "
-                f"Loc: {payload['location']} {payload['maps_url']}"
-            )
+                f"SEE emergency alert ({payload['incident_id']}): {payload['driver']} may have fallen asleep "
+                f"and did not respond. Score {payload['fatigue_score']}/100. {payload['park_text']}. "
+                f"{location} {payload['maps_url']}"
+            ).rstrip()
 
         base = f"https://api.twilio.com/2010-04-01/Accounts/{self.twilio_account_sid}"
         auth = (self.twilio_account_sid, self.twilio_auth_token)
@@ -489,7 +528,9 @@ class EmergencyManager:
             ("contact_sms_status", contact, contact_status, "Messages", {"Body": sms}),
         )
         for channel, recipient, status, resource, message in channels:
-            if status == "READY":
+            if contact_only and channel == "driver_call_status":
+                status = "SKIPPED"
+            elif status == "READY":
                 if not ready:
                     status = "NOT_CONFIGURED"
                 elif channel == "driver_call_status" and driver == contact:
@@ -504,7 +545,9 @@ class EmergencyManager:
             elif status in {"BLOCKED_PUBLIC_NUMBER", "INVALID_NUMBER"}:
                 self.dispatch_log.append(f"[{self._utc_hms()}] {DELIVERY_CHANNELS[channel]} skipped: {status}")
 
-    def _dispatch_exotel_locked(self, *, is_test: bool, token: object) -> None:
+    def _dispatch_exotel_locked(
+        self, *, is_test: bool, gps_query: str, token: object, contact_only: bool = False,
+    ) -> None:
         ready = self.exotel.ready(is_test=is_test)
         contact, contact_status = _recipient(self.emergency_contact_number)
         driver, driver_status = _recipient(self.driver_phone_number)
@@ -512,7 +555,9 @@ class EmergencyManager:
             ("contact_call_status", contact, contact_status),
             ("driver_call_status", driver, driver_status),
         ):
-            if status == "READY":
+            if contact_only and channel == "driver_call_status":
+                status = "SKIPPED"
+            elif status == "READY":
                 if not ready:
                     status = "NOT_CONFIGURED"
                 elif channel == "driver_call_status" and driver == contact:
@@ -528,10 +573,15 @@ class EmergencyManager:
 
         sms_status = contact_status
         if sms_status == "READY":
-            sms_status = "SENDING" if self.exotel.sms_ready(is_test=is_test) else "NOT_CONFIGURED"
+            if not self.exotel.sms_ready(is_test=is_test):
+                sms_status = "NOT_CONFIGURED"
+            elif not is_test and self.exotel.sms_uses_gps and not gps_query:
+                sms_status = "LOCATION_UNAVAILABLE"
+            else:
+                sms_status = "SENDING"
         self._delivery_statuses["contact_sms_status"] = sms_status
         if sms_status == "SENDING":
-            url, data, auth = self.exotel.sms_request(contact, is_test=is_test)
+            url, data, auth = self.exotel.sms_request(contact, is_test=is_test, gps_query=gps_query)
             self._queue_delivery("contact_sms_status", url, data, auth, token, exotel=True)
 
     def _queue_delivery(self, channel, url, data, auth, token, *, exotel=False) -> None:
