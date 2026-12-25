@@ -2,6 +2,7 @@ import { useEffect, useMemo } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
 import { bend, damp, live } from './live'
+import { sample } from './feed'
 
 export const VIEWS = [
   { id: 'chase', label: 'Chase' },
@@ -10,25 +11,49 @@ export const VIEWS = [
   { id: 'top', label: 'Top' },
 ]
 
-// Reads the latest telemetry snapshot and eases the scene toward it.
-export function Simulation({ stateRef }) {
-  useFrame((_, delta) => {
+// Places everything at one interpolated moment, shared by the whole scene.
+export function Simulation() {
+  const at = useMemo(() => ({ a: null, b: null, k: 0 }), [])
+  useFrame(({ clock }, delta) => {
     const dt = Math.min(delta, 0.05)
-    const s = stateRef.current
-    const v = s?.vehicle ?? {}
-    live.active = !!s?.session_active
-    live.v = v
+    const s = sample(clock.elapsedTime, at)
+    const a = s?.a.vehicle ?? {}
+    const b = s?.b.vehicle ?? {}
+    const k = at.k
+    const mix = (key) => { const p = a[key] ?? 0; return p + ((b[key] ?? p) - p) * k }
+    const on = !!s?.b.session_active
+    // A reset or session change is a cut, not a slide.
+    const cut = on !== live.active || Math.abs(mix('x_m') - live.x) > 1.5
+    live.active = on
+    live.v = b
     const prev = live.speed
-    const speed = live.active ? (v.speed_kmh ?? 0) : 74
-    live.speed = damp(live.speed, speed, 7, dt)
-    live.accel = damp(live.accel, dt > 0 ? (live.speed - prev) / 3.6 / dt : 0, 8, dt)
-    const a = Math.min(1, dt * 14)
-    live.x += ((live.active ? v.x_m ?? 0 : 0) - live.x) * a
-    live.heading += ((live.active ? v.heading_deg ?? 0 : 0) - live.heading) * a
-    live.steer += ((live.active ? v.steering_wheel_deg ?? 0 : 0) - live.steer) * a
+    live.speed = on ? (cut ? mix('speed_kmh') : damp(live.speed, mix('speed_kmh'), 18, dt)) : damp(live.speed, 74, 3, dt)
+    live.accel = damp(live.accel, dt > 0 && !cut ? (live.speed - prev) / 3.6 / dt : 0, 8, dt)
+    const e = cut ? 1 : 1 - Math.exp(-24 * dt)
+    live.x += ((on ? mix('x_m') : 0) - live.x) * e
+    live.heading += ((on ? mix('heading_deg') : 0) - live.heading) * e
+    live.steer += ((on ? mix('steering_wheel_deg') : 0) - live.steer) * (cut ? 1 : 1 - Math.exp(-10 * dt))
     live.scroll += (live.speed / 3.6) * dt
-    live.blink = (performance.now() / 380) % 2 < 1
-    bend.value.set(Math.sin(live.scroll / 1100) * 0.000085, Math.sin(live.scroll / 800 + 1) * 0.000022 - 0.000012)
+    live.blink = (clock.elapsedTime / 0.38) % 2 < 1
+    bend.value.set(Math.sin(live.scroll / 1100) * 0.000085, Math.sin(live.scroll / 800 + 1) * 0.000022 - 0.000012, live.scroll % 40, bend.value.w)
+
+    const now = clock.elapsedTime
+    for (const n of on ? b.npc_vehicles ?? [] : []) {
+      let o = live.npcs.get(n.id)
+      if (!o) live.npcs.set(n.id, (o = { born: now, z: 0 }))
+      const p = (a.npc_vehicles ?? []).find((x) => x.id === n.id) ?? n
+      const jump = Math.abs(p.rel_z - n.rel_z) > 6
+      const q = jump ? n : p
+      const z = -(q.rel_z + (n.rel_z - q.rel_z) * k)
+      if (Math.abs(z - o.z) > 6) o.born = now
+      o.z = z
+      o.x = q.x + (n.x - q.x) * k
+      o.speed = n.speed_kmh
+      o.braking = n.braking
+      o.type = n.vehicle_type
+      o.seen = now
+    }
+    for (const [id, o] of live.npcs) if (now - o.seen > 0.5) live.npcs.delete(id)
   }, -2)
   return null
 }
@@ -39,14 +64,24 @@ const CAMS = {
   top: (m) => { m.pos.set(1.6, 50, 2); m.look.set(1.6, 0, -7); m.fov = 46 },
 }
 
+// Whether a passing vehicle is about to drive through the camera.
+function blocked(p) {
+  for (const n of live.npcs.values()) if (Math.abs(n.x - p.x) < 1.9 && Math.abs(n.z - p.z) < 8) return true
+  return false
+}
+
 function cinema(m, t) {
-  const shot = Math.floor(t / 9) % 4
+  const slot = Math.floor(t / 9)
+  const shot = m.high === slot ? 3 : slot % 4
   const k = (t % 9) / 9
   if (shot === 0) { m.pos.set(live.x + 4.6, 0.75 + k * 0.5, -5.6 + k * 2.2); m.look.set(live.x, 0.75, 0.2); m.fov = 38 }
   else if (shot === 1) { m.pos.set(live.x - 3.4 - k, 1.5, 6.2 - k * 2.5); m.look.set(live.x + 0.2, 0.75, -2.4); m.fov = 42 }
   else if (shot === 2) { m.pos.set(live.x + 2.1, 0.52, 4.4 - k * 1.2); m.look.set(live.x + 0.3, 0.72, -4); m.fov = 48 }
   else { m.pos.set(live.x + 6 - k * 3, 5.8 - k * 1.6, 11); m.look.set(live.x, 0.8, -8); m.fov = 40 }
+  // Parked on the shoulder: stay between the traffic and the guard rail.
+  if (live.x > 5.6) m.pos.x = THREE.MathUtils.clamp(m.pos.x, 5.7, 9)
   m.shot = shot
+  if (shot !== 3 && live.active && blocked(m.pos)) { m.high = slot; cinema(m, t) }
 }
 
 export function CameraRig({ view }) {
@@ -86,9 +121,9 @@ export function CameraRig({ view }) {
   const sph = useMemo(() => new THREE.Spherical(), [])
   const start = useMemo(() => performance.now() / 1000, [])
 
-  useFrame((_, delta) => {
+  useFrame(({ clock }, delta) => {
     const dt = Math.min(delta, 0.05)
-    const t = performance.now() / 1000 - start
+    const t = clock.elapsedTime - start
     const mode = live.active ? view : 'cinema'
     const before = `${mode}${mode === 'cinema' ? m.shot : ''}`
     if (mode === 'cinema') cinema(m, t)
@@ -114,7 +149,7 @@ export function CameraRig({ view }) {
       m.curPos[a] = damp(m.curPos[a], m.pos[a], lambda, dt)
       m.curLook[a] = damp(m.curLook[a], m.look[a], lambda, dt)
     }
-    const shake = mode === 'top' ? 0 : Math.min(1, live.speed / 90) * 0.006
+    const shake = mode === 'top' ? 0 : Math.min(1, live.speed / 90) * 0.0025
     camera.position.copy(m.curPos)
     camera.position.y += Math.sin(live.scroll * 0.9) * shake
     camera.position.x += Math.sin(live.scroll * 0.37) * shake

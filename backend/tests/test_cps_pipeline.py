@@ -668,15 +668,36 @@ def test_traffic_does_not_intersect_ego(scenario):
         assert abs(traffic.x - sim.ego_x) >= VEHICLE_SIDE_GAP_M or abs(traffic.rel_z) >= gap - 1e-6
 
     if scenario == "rear_approach":
-        assert traffic.rel_z == pytest.approx(-gap)
-        sim.step(0.1, DriverRiskState.SAFE, 0.0, 0.0, False, False)
-        assert traffic.braking
+        assert -45.0 < traffic.rel_z <= -gap
+        assert traffic.speed_kmh == pytest.approx(sim.ego_speed_kmh, abs=6.0)
     elif scenario == "stopped_ahead":
         assert traffic.rel_z == pytest.approx(gap)
         assert sim.ego_speed_kmh == pytest.approx(0.0)
     else:
         assert sim.ego_x > 0.0
         assert traffic.x - sim.ego_x >= VEHICLE_SIDE_GAP_M
+
+
+@pytest.mark.parametrize("scenario", [None, "right_lane_blocker", "slow_ahead"])
+def test_traffic_brakes_naturally_during_emergency_parking(scenario):
+    from vehicle_sim import EGO_HALF_LENGTH_M
+
+    sim = HighwayVehicleSimulator()
+    for _ in range(120):
+        sim.step(0.05, DriverRiskState.SAFE, 0.0, 0.0, False, False)
+    if scenario:
+        sim.spawn_scenario(scenario)
+    before = {}
+    for step in range(900):
+        sim.step(0.05, DriverRiskState.CRITICAL, 0.0, step * 0.05, True, False)
+        for npc in sim.npcs:
+            z, speed = before.get(npc.id, (npc.rel_z, npc.speed_kmh))
+            if abs(npc.rel_z - z) < 8.0:  # Not a vehicle re-entering far away.
+                assert (speed - npc.speed_kmh) / 3.6 / 0.05 < 9.0
+            if npc.rel_z < 0.0 and abs(npc.x - sim.ego_x) < 1.9:
+                assert -npc.rel_z - npc.half_length - EGO_HALF_LENGTH_M > 3.0
+        before = {npc.id: (npc.rel_z, npc.speed_kmh) for npc in sim.npcs}
+    assert sim.parked_safely
 
 
 def test_adjacent_traffic_can_pass_ego_without_braking():

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { pushSnapshot } from '../scene/feed'
 
 export function useTelemetrySocket() {
   const [data, setData] = useState(null)
@@ -42,6 +43,7 @@ export function useTelemetrySocket() {
       if (!Number.isFinite(snapshot?.timestamp) || snapshot.timestamp <= lastTimestamp) return false
       lastTimestamp = snapshot.timestamp
       lastUpdate = performance.now()
+      pushSnapshot(snapshot)
       setData(snapshot)
       return true
     }

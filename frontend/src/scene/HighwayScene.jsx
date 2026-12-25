@@ -1,6 +1,6 @@
 import { Suspense, memo, useEffect, useMemo, useRef, useState } from 'react'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
-import { Bloom, EffectComposer, N8AO, SMAA, ToneMapping, Vignette } from '@react-three/postprocessing'
+import { Bloom, EffectComposer, N8AO, ToneMapping } from '@react-three/postprocessing'
 import { ToneMappingMode } from 'postprocessing'
 import * as THREE from 'three'
 import './live'
@@ -11,88 +11,114 @@ import Scenery from './Scenery'
 import EgoCar from './EgoCar'
 import Traffic from './Traffic'
 import AssistOverlay from './AssistOverlay'
+import Pacer from './Pacer'
 import { CameraRig, Simulation } from './Rig'
-import { QUALITY } from './quality'
+import { QUALITY, pixelRatio } from './quality'
+import { QualityContext, useQ } from './context'
+import { lightLite } from './lite'
 import { preloadModels } from './models'
 
 preloadModels()
 
-
-function Post({ tod, q }) {
-  const p = PRESETS[tod]
+function Post({ tod }) {
   return (
-    <EffectComposer multisampling={0} enableNormalPass={false}>
-      {q.ao ? <N8AO halfRes aoRadius={1.6} distanceFalloff={0.6} intensity={2.2} quality="performance" /> : <></>}
-      <Bloom mipmapBlur intensity={p.bloom} luminanceThreshold={1.1} luminanceSmoothing={0.35} radius={0.72} />
+    <EffectComposer multisampling={4} enableNormalPass={false}>
+      <N8AO halfRes aoRadius={1.6} distanceFalloff={0.6} intensity={2} quality="performance" />
+      <Bloom mipmapBlur intensity={PRESETS[tod].bloom} luminanceThreshold={1.1} luminanceSmoothing={0.35} radius={0.7} />
       <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
-      <Vignette offset={0.28} darkness={0.52} />
-      <SMAA />
     </EffectComposer>
   )
 }
 
+// Compile every shader before the first visible frame, so nothing hitches later.
 function Ready({ onReady }) {
-  useEffect(() => { const id = setTimeout(onReady, 250); return () => clearTimeout(id) }, [onReady])
+  const { gl, scene, camera } = useThree()
+  const { post } = useQ()
+  useEffect(() => {
+    let off = false
+    const go = () => { if (!off) onReady() }
+    const wait = setTimeout(go, 4000)
+    // Shaders differ between the screen and the post-processing buffer; build the ones that will be used.
+    const buffer = post ? new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType }) : null
+    const old = gl.getRenderTarget()
+    if (buffer) gl.setRenderTarget(buffer)
+    const done = gl.compileAsync(scene, camera)
+    if (buffer) { gl.setRenderTarget(old); buffer.dispose() }
+    done.then(() => setTimeout(go, 200), go)
+    return () => { off = true; clearTimeout(wait) }
+  }, [gl, scene, camera, post, onReady])
   return null
 }
 
-function HighwayScene({ stateRef, npcs, tod, view, quality, onSlow, onReady }) {
-  const q = QUALITY[quality]
-  const [ratio, setRatio] = useState(1)
-  const dpr = useMemo(() => Math.min(window.devicePixelRatio || 1, q.dpr) * ratio, [q, ratio])
-  return (
-    <Canvas
-      shadows={{ type: THREE.PCFSoftShadowMap }}
-      dpr={dpr}
-      camera={{ position: [3.2, 1.2, -6], fov: 40, near: 0.15, far: 2400 }}
-      gl={{ antialias: false, powerPreference: 'high-performance', stencil: false }}
-      style={{ touchAction: 'none' }}
-    >
-      <Exposure tod={tod} />
-      <Simulation stateRef={stateRef} />
-      <CameraRig view={view} />
-      <Suspense fallback={null}>
-        <Atmosphere key={tod + quality} tod={tod} shadowSize={q.shadow} />
-        <Road tod={tod} />
-        <Scenery tod={tod} quality={q.trees} />
-        <EgoCar tod={tod} view={view} />
-        <Traffic npcs={npcs} tod={tod} />
-        <AssistOverlay />
-        <Ready onReady={onReady} />
-      </Suspense>
-      <Post tod={tod} q={q} />
-      <AutoQuality ratio={ratio} setRatio={setRatio} onSlow={onSlow} />
-    </Canvas>
-  )
-}
-
-// Lowers resolution, then quality, only on sustained real slowness. Frames from
-// a hidden or throttled tab arrive seconds apart and are ignored.
-function AutoQuality({ ratio, setRatio, onSlow }) {
-  const s = useRef({ t: 0, n: 0, warm: 0, bad: 0 })
-  useFrame((_, dt) => {
-    const m = s.current
-    if (document.hidden || dt > 0.3) { m.t = m.n = 0; return }
-    if ((m.warm += dt) < 4) return
-    m.t += dt
-    m.n += 1
-    if (m.t < 2.5) return
-    const fps = m.n / m.t
-    m.t = m.n = 0
-    m.bad = fps < 34 ? m.bad + 1 : 0
-    if (m.bad < 2) return
-    m.bad = 0
-    m.warm = 0
-    if (ratio > 0.75) setRatio((r) => r - 0.15)
-    else onSlow?.()
+// Three.js deletes a shader once its last user leaves, and rebuilding it when the
+// next car arrives stalls the picture. Holding one extra reference keeps it ready.
+function KeepShaders() {
+  const kept = useMemo(() => new WeakSet(), [])
+  const count = useRef(0)
+  useFrame(({ gl }) => {
+    const { programs } = gl.info
+    if (!programs || programs.length === count.current) return
+    for (const p of programs) if (!kept.has(p)) { kept.add(p); p.usedTimes += 1 }
+    count.current = programs.length
   })
   return null
+}
+
+function useRatio(q) {
+  const get = () => pixelRatio(q, window.innerHeight, window.devicePixelRatio)
+  const [ratio, set] = useState(get)
+  useEffect(() => {
+    const f = () => set(get())
+    f()
+    window.addEventListener('resize', f)
+    return () => window.removeEventListener('resize', f)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q])
+  return ratio
+}
+
+function HighwayScene({ npcs, tod, view, quality, onSlow, onReady }) {
+  const q = QUALITY[quality]
+  const dpr = useRatio(q)
+  lightLite(PRESETS[tod])
+  return (
+    <Canvas
+      key={quality}
+      frameloop="never"
+      flat={false}
+      shadows={q.shadow ? { type: THREE.PCFSoftShadowMap } : false}
+      dpr={dpr}
+      camera={{ position: [3.2, 1.2, -6], fov: 40, near: 0.15, far: 2400 }}
+      gl={{ antialias: !q.post && !q.lite, alpha: false, powerPreference: 'high-performance', stencil: false }}
+      style={{ touchAction: 'none' }}
+    >
+      <QualityContext.Provider value={q}>
+        <Exposure tod={tod} />
+        <Simulation />
+        <KeepShaders />
+        <CameraRig view={view} />
+        <Suspense fallback={null}>
+          <Atmosphere key={tod} tod={tod} />
+          <Road tod={tod} />
+          <Scenery tod={tod} />
+          <EgoCar tod={tod} view={view} />
+          <Traffic npcs={npcs} tod={tod} />
+          <AssistOverlay />
+          <Ready onReady={onReady} />
+        </Suspense>
+        {q.post && <Post tod={tod} />}
+      </QualityContext.Provider>
+      <Pacer onSlow={onSlow} />
+    </Canvas>
+  )
 }
 
 function Exposure({ tod }) {
   const gl = useThree((s) => s.gl)
   const get = useThree((s) => s.get)
   useEffect(() => { if (import.meta.env.DEV) window.__r3f = get }, [get])
+  // Reading shader logs forces the browser to wait for the graphics driver.
+  useEffect(() => { gl.debug.checkShaderErrors = import.meta.env.DEV }, [gl])
   useEffect(() => { gl.toneMappingExposure = PRESETS[tod].exposure }, [gl, tod])
   return null
 }

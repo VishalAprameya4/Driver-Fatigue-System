@@ -9,6 +9,9 @@ __pycache__/
 node_modules/
 dist/
 
+# Dashboard window profile created by the launcher
+.browser/
+
 # Secrets & runtime logs
 .env
 backend/logs/

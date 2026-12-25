@@ -41,7 +41,8 @@ echo "[3/4] Starting Backend (port 8000)..."
 BACK_PID=$!
 
 echo "[4/4] Starting Frontend (port 5173)..."
-(cd "$ROOT_DIR/frontend" && npm run dev) &
+if (cd "$ROOT_DIR/frontend" && npm run build); then FRONT_CMD=preview; else FRONT_CMD=dev; fi
+(cd "$ROOT_DIR/frontend" && exec npm run "$FRONT_CMD") &
 FRONT_PID=$!
 
 # 4. Wait until both respond, then open browser

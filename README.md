@@ -46,7 +46,7 @@ npm.cmd ci --prefix frontend
 SOS provider credentials and phone numbers must be configured on each laptop. Git does not include `backend/.env`. See [Emergency Communication Setup](#3-emergency-communication-setup-optional).
 
 ### One-Click Launch (Recommended)
-- **Windows:** Double-click **[LAUNCH_SEE_CPS.bat](LAUNCH_SEE_CPS.bat)** in File Explorer. It automatically sets up dependencies if needed, launches the FastAPI backend and React/3D frontend, waits for both to come online, and opens `http://localhost:5173` directly in your browser.
+- **Windows:** Double-click **[LAUNCH_SEE_CPS.bat](LAUNCH_SEE_CPS.bat)** in File Explorer. It automatically sets up dependencies if needed, launches the FastAPI backend and React/3D frontend, waits for both to come online, and opens the dashboard in its own Chrome or Edge window on the fastest graphics chip in the laptop.
 - **Linux / WSL:** Run `bash LAUNCH_SEE_CPS.sh` (or `./LAUNCH_SEE_CPS.sh`).
 
 ### Manual Two-Terminal Launch
@@ -68,7 +68,15 @@ The backend accepts connections from this laptop only. Backend exposes:
 
 The 3D scene fills the screen. Speed, road and driver numbers sit along the bottom, and one line at the top says what the car is correcting. Everything else is in the **Demo**, **Driver**, **Trip**, **SOS** and **Setup** panels. Press `V` to change camera, drag to look around, and double-click to reset the view.
 
-**For the best graphics**, make sure Windows runs your browser on the NVIDIA GPU: **Settings → System → Display → Graphics**, add your browser, choose **High performance**, then restart it. On integrated graphics the dashboard starts on Medium. Change it under **Setup → Graphics**. Asset licences are in `frontend/public/assets/CREDITS.md`.
+**Graphics modes** (under **Setup → Graphics**). None of them draws below 1080 lines; only lighting and scenery detail change:
+
+| Mode | Use it on | What changes |
+|---|---|---|
+| High | NVIDIA or AMD graphics card | Screen's own resolution, full lighting, reflections and shadows |
+| Balanced | Built-in graphics | 1080p, real shadows, simpler lighting |
+| CPU | No usable graphics chip | 1080p, basic lighting, no live shadows |
+
+The launcher picks the fast graphics chip by itself. If you open `http://localhost:5173` in your normal browser instead, set that browser to **High performance** in Windows under **Settings → System → Display → Graphics**. Close other programs that use the graphics card, such as local AI models, before a demo: they take the same power and memory. For a manual launch at full speed, run `npm run build` and then `npm run preview` in `frontend`. Asset licences are in `frontend/public/assets/CREDITS.md`.
 
 ### Terminal 2 — React + Three.js 3D Dashboard
 - **Windows PowerShell:**

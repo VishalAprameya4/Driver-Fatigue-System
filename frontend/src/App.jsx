@@ -8,7 +8,7 @@ import { useSteering } from './hud/useSteering'
 import { DriverCluster, RoadCluster, SpeedCluster } from './hud/Cluster'
 import StatusLine from './hud/StatusLine'
 import { Segmented, fmtTime } from './hud/ui'
-import { startingQuality } from './scene/quality'
+import { QUALITY_IDS, startingQuality } from './scene/quality'
 
 const HighwayScene = lazy(() => import('./scene/HighwayScene'))
 const drawer = (name) => lazy(() => import('./hud/drawers').then((m) => ({ default: m[name] })))
@@ -38,7 +38,7 @@ export default function App() {
   const [open, setOpen] = useState(null)
   const [view, setView] = useSaved('view', 'chase', VIEWS.map((v) => v.id))
   const [tod, setTod] = useSaved('tod', 'golden', TIMES.map((t) => t.id))
-  const [quality, setQuality] = useSaved('graphics', startingQuality, ['high', 'medium', 'low'])
+  const [quality, setQuality] = useSaved('graphics', startingQuality, QUALITY_IDS)
   const [sceneReady, setSceneReady] = useState(false)
   const [toast, setToast] = useState(null)
   const [starting, setStarting] = useState(false)
@@ -82,7 +82,7 @@ export default function App() {
   }, [setView])
 
   const onReady = useCallback(() => setSceneReady(true), [])
-  const onSlow = useCallback(() => setQuality((q) => (q === 'high' ? 'medium' : 'low')), [setQuality])
+  const onSlow = useCallback(() => setQuality((q) => (q === 'high' ? 'balanced' : q)), [setQuality])
 
   async function start() {
     setStarting(true)
@@ -96,7 +96,7 @@ export default function App() {
   return (
     <div className={`app ${active ? 'is-active' : ''} ${open ? 'has-drawer' : ''}`}>
       <div className={`stage ${sceneReady ? 'ready' : ''}`}>
-        <Suspense fallback={null}><HighwayScene stateRef={stateRef} npcs={npcs} tod={tod} view={view} quality={quality} onReady={onReady} onSlow={onSlow} /></Suspense>
+        <Suspense fallback={null}><HighwayScene npcs={npcs} tod={tod} view={view} quality={quality} onReady={onReady} onSlow={onSlow} /></Suspense>
       </div>
       <div className="scrim" aria-hidden="true" />
 

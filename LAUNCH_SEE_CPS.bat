@@ -78,8 +78,12 @@ if errorlevel 1 (
 REM --- 4. Launch Frontend (Vite + React + Three.js) ---
 powershell -NoProfile -Command "try { $r = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:5173' -TimeoutSec 1; if ($r.StatusCode -eq 200) { exit 0 } else { exit 1 } } catch { exit 1 }" >nul 2>&1
 if errorlevel 1 (
-    echo [4/4] Starting Frontend Dashboard on port 5173...
-    start "SEE CPS Frontend" cmd /k "cd frontend && npm run dev"
+    set "BUILT="
+    echo [4/4] Building the dashboard for full speed...
+    pushd "frontend"
+    call npm run build && set "BUILT=1"
+    popd
+    call :start_frontend
 ) else (
     echo [4/4] Frontend already running on port 5173.
 )
@@ -94,9 +98,34 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo Opening SEE Dashboard in your default browser...
-start "" "http://localhost:5173"
+REM Open in its own window on the fastest graphics chip. Laptops otherwise run
+REM the browser on the slower built-in graphics.
+set "BROWSER="
+for %%P in (
+    "%ProgramFiles%\Google\Chrome\Application\chrome.exe"
+    "%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"
+    "%LocalAppData%\Google\Chrome\Application\chrome.exe"
+    "%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"
+    "%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"
+) do if not defined BROWSER if exist %%P set "BROWSER=%%~P"
+
+echo Opening SEE Dashboard...
+if defined BROWSER (
+    start "" "%BROWSER%" --app=http://localhost:5173 --start-maximized --force_high_performance_gpu --user-data-dir="%~dp0.browser" --no-first-run --no-default-browser-check
+) else (
+    start "" "http://localhost:5173"
+)
 
 echo.
 echo System launched! Keep the Backend and Frontend windows open while running.
 timeout /t 4 >nul
+exit /b 0
+
+:start_frontend
+if defined BUILT (
+    start "SEE CPS Frontend" cmd /k "cd frontend && npm run preview"
+) else (
+    echo Build failed, using the slower development server instead.
+    start "SEE CPS Frontend" cmd /k "cd frontend && npm run dev"
+)
+exit /b 0

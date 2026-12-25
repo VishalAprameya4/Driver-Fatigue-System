@@ -28,6 +28,12 @@ VEHICLE_SIDE_GAP_M = 2.9
 EGO_HALF_LENGTH_M = 3.0
 NPC_HALF_LENGTH_M = {"sedan": 2.6, "suv": 2.6, "truck": 3.4}
 BUMPER_GAP_M = 0.6
+# How traffic follows the car ahead (Intelligent Driver Model).
+FOLLOW_GAP_M = 5.0
+FOLLOW_HEADWAY_S = 1.2
+TRAFFIC_ACCEL_MPS2 = 3.3
+TRAFFIC_COMFORT_BRAKE_MPS2 = 3.0
+TRAFFIC_MAX_BRAKE_MPS2 = 8.0
 
 
 class ControlMode(str, Enum):
@@ -178,11 +184,11 @@ class HighwayVehicleSimulator:
                 front_min = min(front_min, npc.rel_z)
         return round(front_min, 1)
 
-    def _spawn_npc(self, npc: NpcVehicle, *, direction: int = 1) -> None:
+    def _spawn_npc(self, npc: NpcVehicle, *, direction: int = 1, clearance: float = BUMPER_GAP_M) -> None:
         occupants = [(self.ego_x, 0.0, EGO_HALF_LENGTH_M)]
         occupants.extend((other.x, other.rel_z, other.half_length) for other in self.npcs)
         for x, z, half_length in sorted(occupants, key=lambda occupant: occupant[1] * direction):
-            gap = npc.half_length + half_length + BUMPER_GAP_M
+            gap = npc.half_length + half_length + clearance
             if abs(x - npc.x) < VEHICLE_SIDE_GAP_M and abs(npc.rel_z - z) < gap:
                 npc.rel_z = z + direction * gap
         self.npcs.append(npc)
@@ -198,6 +204,31 @@ class HighwayVehicleSimulator:
             if min(npc.rel_z, projected) < gap and max(npc.rel_z, projected) > -gap:
                 return False
         return True
+
+    def _traffic_speed(self, npc: NpcVehicle, cruise: float, leaders: list, dt: float) -> float:
+        """Speed after dt for a driver who keeps a natural gap instead of stopping at the bumper."""
+        speed = npc.speed_kmh / 3.6
+        free = max(-4.0, min(TRAFFIC_ACCEL_MPS2, (cruise / 3.6 - speed) / 0.5))
+        accel = free
+        for x, z, half_length, leader_speed_kmh, _ in leaders:
+            gap = z - half_length - npc.rel_z - npc.half_length
+            if gap <= 0.0 or not self._shares_lane(npc, x, leader_speed_kmh is None):
+                continue
+            leader_speed = (self.ego_speed_kmh if leader_speed_kmh is None else leader_speed_kmh) / 3.6
+            closing = speed * (speed - leader_speed) / (2.0 * (TRAFFIC_ACCEL_MPS2 * TRAFFIC_COMFORT_BRAKE_MPS2) ** 0.5)
+            wanted = FOLLOW_GAP_M + max(0.0, speed * FOLLOW_HEADWAY_S + closing)
+            accel = min(accel, free - TRAFFIC_ACCEL_MPS2 * max(0.0, (wanted / max(0.5, gap)) ** 2 - 0.1))
+        accel = max(-TRAFFIC_MAX_BRAKE_MPS2, accel)
+        return max(0.0, speed + accel * dt) * 3.6
+
+    def _shares_lane(self, npc: NpcVehicle, leader_x: float, leader_is_ego: bool) -> bool:
+        if abs(npc.x - leader_x) < VEHICLE_SIDE_GAP_M:
+            return True
+        # Drivers behind a car with its hazards on let it into their lane.
+        return (
+            leader_is_ego and self.parking_in_progress and npc.rel_z < -12.0
+            and 0.0 < npc.x - self.ego_x <= LANE_CENTERS[1] - LANE_CENTERS[0] + 0.2
+        )
 
     def _step_traffic(self, dt: float, previous_ego_x: float) -> bool:
         # Advance front to back in the old ego coordinate frame. A following
@@ -215,11 +246,11 @@ class HighwayVehicleSimulator:
                 cruise = npc.cruise_speed_kmh
                 if npc.id == "npc-blocker":
                     cruise = 38.0 if self._safe_park_latched else max(38.0, self.ego_speed_kmh)
-                speed = max(cruise, npc.speed_kmh - 18.0 * dt) if npc.speed_kmh > cruise else min(cruise, npc.speed_kmh + 12.0 * dt)
+                speed = self._traffic_speed(npc, cruise, leaders, dt)
             intended = previous + speed * dt / 3.6
             limit = min(
                 (z - half_length - leader_half - BUMPER_GAP_M
-                 for leader_x, z, leader_half, leader_is_ego in leaders
+                 for leader_x, z, leader_half, leader_speed, leader_is_ego in leaders
                  if abs(x - leader_x) < VEHICLE_SIDE_GAP_M
                  or (npc is None and abs(previous_ego_x - leader_x) < VEHICLE_SIDE_GAP_M)
                  or (leader_is_ego and abs(x - previous_ego_x) < VEHICLE_SIDE_GAP_M)),
@@ -228,14 +259,14 @@ class HighwayVehicleSimulator:
             position = max(previous, min(intended, limit))
             actual_speed = (position - previous) * 3.6 / dt
             blocked = position < intended - 1e-6
-            leaders.append((x, position, half_length, npc is None))
+            leaders.append((x, position, half_length, None if npc is None else actual_speed, npc is None))
             if npc is None:
                 ego_travel = position
                 ego_blocked = blocked
                 self.ego_speed_kmh = actual_speed
             else:
                 npc.rel_z = position
-                npc.braking = blocked or actual_speed < npc.speed_kmh - 1e-6
+                npc.braking = blocked or (npc.speed_kmh - actual_speed) / 3.6 / dt > 0.8
                 npc.speed_kmh = actual_speed
 
         self.ego_distance_m += ego_travel
@@ -251,7 +282,15 @@ class HighwayVehicleSimulator:
             ahead = npc.rel_z < -55.0
             npc.rel_z = 145.0 if ahead else -48.0
             npc.speed_kmh = npc.cruise_speed_kmh
-            self._spawn_npc(npc, direction=1 if ahead else -1)
+            self._spawn_npc(npc, direction=1 if ahead else -1, clearance=10.0)
+            # Join the queue at a speed this driver could still brake from.
+            occupants = [(self.ego_x, 0.0, EGO_HALF_LENGTH_M, self.ego_speed_kmh)]
+            occupants.extend((o.x, o.rel_z, o.half_length, o.speed_kmh) for o in self.npcs if o is not npc)
+            for x, z, half_length, speed in occupants:
+                gap = z - npc.rel_z - half_length - npc.half_length
+                if gap > 0.0 and abs(x - npc.x) < VEHICLE_SIDE_GAP_M:
+                    safe = ((speed / 3.6) ** 2 + 2.0 * TRAFFIC_COMFORT_BRAKE_MPS2 * max(0.0, gap - FOLLOW_GAP_M)) ** 0.5
+                    npc.speed_kmh = min(npc.speed_kmh, safe * 3.6)
         return ego_blocked
 
     def step(

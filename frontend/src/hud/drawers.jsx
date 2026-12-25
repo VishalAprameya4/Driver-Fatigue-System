@@ -231,6 +231,7 @@ export function SetupDrawer({ data, send, quality, setQuality, physical }) {
       </Section>
       <Section title="Graphics">
         <Segmented label="Graphics quality" value={quality} onChange={setQuality} options={Object.entries(QUALITY).map(([id, q]) => ({ id, label: q.label }))} />
+        <p className="hint">{QUALITY[quality].hint}</p>
       </Section>
     </>
   )
