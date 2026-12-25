@@ -17,8 +17,13 @@ import html
 import re
 import threading
 import time
+from urllib.parse import quote
 from typing import Optional
 import requests
+
+# Twilio trials reject inline call instructions but accept them from a URL. This
+# Twilio-hosted page returns whatever instructions its link contains.
+TWIML_ECHO_URL = "https://twimlets.com/echo?Twiml="
 from exotel_voice import ExotelVoice, GPS_MAP_URL
 
 
@@ -78,6 +83,7 @@ class EmergencyStatus:
     contact_call_configured: bool = False
     driver_call_configured: bool = False
     contact_sms_configured: bool = False
+    call_error: str = ""
     dispatch_log: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
@@ -91,6 +97,7 @@ class EmergencyManager:
         countdown_s: float = 10.0,
         telegram_bot_token: str = "",
         telegram_chat_id: str = "",
+        full_alert_on_tests: bool = False,
         twilio_account_sid: str = "",
         twilio_auth_token: str = "",
         twilio_from_number: str = "",
@@ -107,6 +114,7 @@ class EmergencyManager:
         self.countdown_s = countdown_s
         self.telegram_bot_token = telegram_bot_token
         self.telegram_chat_id = telegram_chat_id
+        self.full_alert_on_tests = full_alert_on_tests
         self.twilio_account_sid = twilio_account_sid
         self.twilio_auth_token = twilio_auth_token
         self.twilio_from_number = twilio_from_number
@@ -140,6 +148,7 @@ class EmergencyManager:
         self._delivery_statuses = dict.fromkeys(DELIVERY_CHANNELS, "STANDBY")
         self._dispatched_voice_provider = None
         self._dispatch_token = None
+        self._call_error = ""
         self.dispatch_log: list[str] = []
 
     def reset(self) -> None:
@@ -158,6 +167,7 @@ class EmergencyManager:
             self._dispatched_voice_provider = None
             self._dispatched_location = None
             self._dispatch_token = None
+            self._call_error = ""
             self.dispatch_log.clear()
 
     def rearm(self) -> None:
@@ -420,6 +430,7 @@ class EmergencyManager:
                 ),
                 emergency_contact_name=self.emergency_contact_name,
                 driver_name=self.driver_name,
+                call_error=self._call_error,
                 dispatch_log=list(self.dispatch_log[-10:]),
                 **self._delivery_statuses,
             )
@@ -428,6 +439,7 @@ class EmergencyManager:
         self, fatigue_score: float, speed_kmh: float, parked_safely: bool, is_test: bool = False, contact_only: bool = False
     ) -> None:
         self._dispatch_token = token = object()
+        self._call_error = ""
         self._dispatched_voice_provider = self.voice_provider
         self.state = SosState.DISPATCHED
         self.dispatched_at_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -451,6 +463,7 @@ class EmergencyManager:
             "vehicle": self.vehicle_id,
             "fatigue_score": round(fatigue_score, 1),
             "park_text": park_text,
+            "parked_safely": parked_safely,
             "location": loc_str,
             "maps_url": GPS_MAP_URL + gps_query if gps_query else "",
             "is_test": is_test,
@@ -514,23 +527,25 @@ class EmergencyManager:
         contact, contact_status = _recipient(self.emergency_contact_number)
         driver, driver_status = _recipient(self.driver_phone_number)
         caller, _ = _recipient(self.twilio_from_number)
+        parked = (
+            "The car has pulled over by itself and is parked safely on the roadside with its hazard lights on."
+            if payload["parked_safely"] else "The car is pulling over by itself now."
+        )
+        alert = "Emergency alert from Driver Fatigue System. {who} has fallen asleep at the wheel and is not responding. " + parked
+        ask = " Please call the driver right now and check that they are okay. If they do not answer, send help."
+        location = f"Last reported GPS: {payload['location']}" if payload["maps_url"] else payload["location"]
+        contact_message = f"{alert.format(who=payload['driver'])} {location}.{ask}"
+        driver_message = (
+            "This is Driver Fatigue System. We detected signs you may have fallen asleep at the wheel. "
+            "If you are able to respond safely, check the dashboard."
+        )
+        # The trial version travels inside a link, so it names nobody and gives no location.
+        trial_contact, trial_driver = alert.format(who="The driver") + ask, driver_message
         if payload["is_test"]:
-            contact_message = driver_message = "This is a test call from S E E. No action is needed."
             sms = f"SEE test alert ({payload['incident_id']}). No action is needed."
+            if not self.full_alert_on_tests:
+                contact_message = driver_message = trial_contact = trial_driver = "This is a test call from Driver Fatigue System. No action is needed."
         else:
-            location = (
-                f"Last reported GPS: {payload['location']}" if payload["maps_url"] else payload["location"]
-            )
-            contact_message = (
-                "This is an urgent alert from S E E Driver Safety. "
-                f"The system detected signs that {payload['driver']} may have fallen asleep at the wheel "
-                "and did not respond to the alert. If it is safe to do so, please check on the driver right away. "
-                f"Vehicle {payload['vehicle']}. {payload['park_text']}. {location}."
-            )
-            driver_message = (
-                "This is S E E, your driver safety system. We detected signs you may have fallen asleep at the wheel. "
-                "If you are able to respond safely, check the dashboard."
-            )
             sms = (
                 f"SEE emergency alert ({payload['incident_id']}): {payload['driver']} may have fallen asleep "
                 f"and did not respond. Score {payload['fatigue_score']}/100. {payload['park_text']}. "
@@ -540,6 +555,7 @@ class EmergencyManager:
         base = f"https://api.twilio.com/2010-04-01/Accounts/{self.twilio_account_sid}"
         auth = (self.twilio_account_sid, self.twilio_auth_token)
         ready = self._twilio_ready()
+        trial_messages = {"contact_call_status": trial_contact, "driver_call_status": trial_driver}
         channels = (
             ("contact_call_status", contact, contact_status, "Calls", {"Twiml": self._voice_message(contact_message)}),
             ("driver_call_status", driver, driver_status, "Calls", {"Twiml": self._voice_message(driver_message)}),
@@ -558,7 +574,8 @@ class EmergencyManager:
             self._delivery_statuses[channel] = status
             if status == "SENDING":
                 self._queue_delivery(
-                    channel, f"{base}/{resource}.json", {"To": recipient, "From": caller, **message}, auth, token
+                    channel, f"{base}/{resource}.json", {"To": recipient, "From": caller, **message}, auth, token,
+                    trial_message=trial_messages.get(channel, ""),
                 )
             elif status in {"BLOCKED_PUBLIC_NUMBER", "INVALID_NUMBER"}:
                 self.dispatch_log.append(f"[{self._utc_hms()}] {DELIVERY_CHANNELS[channel]} skipped: {status}")
@@ -602,27 +619,59 @@ class EmergencyManager:
             url, data, auth = self.exotel.sms_request(contact, is_test=is_test, gps_query=gps_query)
             self._queue_delivery("contact_sms_status", url, data, auth, token, exotel=True)
 
-    def _queue_delivery(self, channel, url, data, auth, token, *, exotel=False) -> None:
+    def _queue_delivery(self, channel, url, data, auth, token, *, exotel=False, trial_message="") -> None:
         threading.Thread(
             target=self._send_delivery,
             args=(channel, url, data, auth, token),
-            kwargs={"exotel": exotel},
+            kwargs={"exotel": exotel, "trial_message": trial_message},
             daemon=True,
         ).start()
 
     @staticmethod
+    def _failure_reason(response) -> str:
+        """The provider's own explanation, with long numbers hidden."""
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        error = body.get("RestException", body) if isinstance(body, dict) else None
+        if isinstance(error, list):
+            error = error[0] if error else None
+        text = (error.get("Message") or error.get("message")) if isinstance(error, dict) else None
+        reason = re.sub(r"\+?\d{7,}", "[number]", text).strip(" ;")[:160] if isinstance(text, str) else ""
+        if response.status_code == 401:
+            hint = "Check the API key, token and account region."
+        elif response.status_code == 402:
+            hint = "The calling account is out of credit."
+        elif response.status_code == 403:
+            hint = "The calling account is not allowed to call. Check that its trial has not ended, it has credit, and this number is verified."
+        else:
+            hint = ""
+        return " ".join(part for part in (f"{reason.rstrip('.')}." if reason else "", hint) if part)
+
+    @staticmethod
     def _voice_message(message: str) -> str:
-        return f"<Response><Say>{html.escape(message)}</Say></Response>"
+        say = f"<Say>{html.escape(message)}</Say>"
+        return f'<Response>{say}<Pause length="1"/>{say}</Response>'
 
     def _send_delivery(
-        self, channel: str, url: str, data: dict, auth: tuple[str, str], token: object, *, exotel: bool = False
+        self, channel: str, url: str, data: dict, auth: tuple[str, str], token: object, *, exotel: bool = False,
+        trial_message: str = "",
     ) -> None:
         with self._lock:
             if self._dispatch_token is not token:
                 return
+        reason = ""
         try:
             response = requests.post(url, data=data, auth=auth, timeout=10.0, allow_redirects=False)
+            if response.status_code == 400 and trial_message and "trial account" in self._failure_reason(response).lower():
+                # The rejected request never rang, so this cannot call anyone twice.
+                data = {k: v for k, v in data.items() if k != "Twiml"}
+                data["Url"] = TWIML_ECHO_URL + quote(self._voice_message(trial_message), safe="")
+                response = requests.post(url, data=data, auth=auth, timeout=10.0, allow_redirects=False)
             status = f"FAILED ({response.status_code})"
+            if response.status_code >= 300:
+                reason = self._failure_reason(response)
             if 200 <= response.status_code < 300:
                 status = "REQUESTED"
                 if exotel:
@@ -635,10 +684,17 @@ class EmergencyManager:
                         status = "FAILED"
         except (requests.RequestException, ValueError):
             status = "ERROR"
+            reason = "No usable reply from the calling service. Check the internet connection."
         with self._lock:
             if self._dispatch_token is token:
                 self._delivery_statuses[channel] = status
-                self.dispatch_log.append(f"[{self._utc_hms()}] {DELIVERY_CHANNELS[channel]}: {status}")
+                if reason and channel != "contact_sms_status":
+                    # The contact's call matters most, so its reason is the one kept.
+                    if channel == "contact_call_status" or not self._call_error:
+                        self._call_error = f"{DELIVERY_CHANNELS[channel]}: {reason}"
+                self.dispatch_log.append(
+                    f"[{self._utc_hms()}] {DELIVERY_CHANNELS[channel]}: {status}" + (f" - {reason}" if reason else "")
+                )
 
     @staticmethod
     def _utc_hms() -> str:

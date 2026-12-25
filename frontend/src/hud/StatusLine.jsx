@@ -26,7 +26,10 @@ function sosText(e, vehicle) {
   const call = ['REQUESTED', 'SENT'].includes(s) ? 'Calling your emergency contact'
     : s === 'SENDING' ? 'Requesting the call'
       : s?.startsWith('NOT_CONFIGURED') ? 'No contact number set up'
-        : s?.startsWith('SKIPPED') ? 'Call skipped for this test' : s === 'UNCONFIRMED' ? 'Call not confirmed' : 'Call could not be placed'
+        : s?.startsWith('SKIPPED') ? 'Call skipped for this test' : s === 'UNCONFIRMED' ? 'Call not confirmed' : s === 'FAILED (403)' ? 'Calling account refused the call' : s === 'FAILED (422)' ? 'Contact’s number is not verified in Twilio' : 'Call could not be placed'
+  const failed = s === 'ERROR' || /^(FAILED|BLOCKED|INVALID|NOT_CONFIGURED)/.test(s ?? '')
+  const others = [e.driver_call_status, e.contact_sms_status, e.telegram_status].some((x) => ['REQUESTED', 'SENT'].includes(x))
+  if (failed) return [others ? `${kind} partly sent` : `${kind} not delivered`, call]
   return [`${kind} sent`, call]
 }
 

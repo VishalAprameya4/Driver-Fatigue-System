@@ -245,7 +245,7 @@ const LABELS = {
 function Dispatch({ value }) {
   const bad = ['ERROR', 'INVALID_NUMBER', 'LOCATION_UNAVAILABLE', 'UNCONFIRMED'].includes(value) || /^(FAILED|BLOCKED)/.test(value ?? '')
   const tone = bad ? 'red' : ['REQUESTED', 'SENT', 'CONFIGURED'].includes(value) ? 'good' : value === 'SENDING' ? 'amber' : 'quiet'
-  return <b className={`tone-${tone} toned`}>{LABELS[value] ?? value ?? LABELS.STANDBY}</b>
+  return <b className={`tone-${tone} toned`}>{LABELS[value] ?? (/^FAILED/.test(value ?? '') ? value.replace('FAILED', 'Refused') : value) ?? LABELS.STANDBY}</b>
 }
 
 const EMPTY = Object.fromEntries(['emergency_contact_name', 'emergency_contact_number', 'driver_phone_number', 'exotel_account_sid', 'exotel_api_key', 'exotel_api_token', 'exotel_from_number', 'exotel_flow_id', 'exotel_test_flow_id', 'exotel_sms_sender', 'exotel_sms_entity_id', 'exotel_sms_template_id', 'exotel_sms_body', 'twilio_from_number', 'twilio_account_sid', 'twilio_auth_token', 'telegram_bot_token', 'telegram_chat_id'].map((k) => [k, '']))
@@ -319,6 +319,7 @@ export function SosDrawer({ data, send }) {
           <div><dt>Telegram</dt><dd><Dispatch value={e.telegram_status} /></dd></div>
           <div><dt>Location</dt><dd>{e.location_label || 'Unavailable'}</dd></div>
         </dl>
+        {e.call_error && <p className="hint bad" role="alert">{e.call_error}</p>}
         {live && <Button tone="stop" onClick={() => send({ action: 'cancel_sos' })}>{e.state === 'COUNTDOWN' ? 'Cancel SOS, I’m awake' : 'Close SOS'}</Button>}
         {e.dispatch_log?.length > 0 && <details><summary>Dispatch log</summary><ul className="plain small">{e.dispatch_log.map((l, i) => <li key={i}>{l}</li>)}</ul></details>}
       </Section>

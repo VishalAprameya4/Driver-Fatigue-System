@@ -77,7 +77,7 @@ def test_sos_calls_both_recipients_and_reports_partial_failure():
         ("Calls.json", "+15550003333"),
         ("Messages.json", "+15550002222"),
     }
-    assert "may have fallen asleep" in by_destination[("Calls.json", "+15550002222")]["Twiml"]
+    assert "has fallen asleep" in by_destination[("Calls.json", "+15550002222")]["Twiml"]
     assert "check the dashboard" in by_destination[("Calls.json", "+15550003333")]["Twiml"]
     assert state.contact_call_status == "FAILED (403)"
     assert state.driver_call_status == "REQUESTED"
@@ -622,7 +622,7 @@ def test_live_eye_closure_drives_quiet_takeover_then_parking_and_phone_call():
     calls = [request for request in post.call_args_list if request.args[0].endswith("/Calls.json")]
     assert len(calls) == 1
     assert calls[0].kwargs["data"]["To"] == "+15550002222"
-    assert "may have fallen asleep" in calls[0].kwargs["data"]["Twiml"]
+    assert "has fallen asleep" in calls[0].kwargs["data"]["Twiml"]
 
 
 def test_sleep_assist_finishes_centering_after_eyes_reopen():
@@ -1019,3 +1019,68 @@ def test_ordinary_blinks_do_not_restart_recovery_or_raise_caution():
     status = step(t + 0.04, closed_s=0.3)
     assert not status.can_acknowledge
     assert status.sustained_alert_s == 0.0
+
+
+@pytest.mark.parametrize(("status_code", "body", "expected"), [
+    (403, {"RestException": {"Status": 403, "Message": "Not allowed for +911234567890", "Code": 1}}, "Not allowed for [number]. The calling account"),
+    (403, {"RestException": [{"StatusCode": 403, "Message": "Trial ended"}]}, "Trial ended. The calling account"),
+    (401, None, "Check the API key"),
+    (500, None, ""),
+])
+def test_refused_call_explains_why(status_code, body, expected):
+    emergency = EmergencyManager(
+        voice_provider="exotel",
+        exotel=ExotelVoice("mock-account", "mock-key", "mock-token", "02255550101", "singapore", "100", "200"),
+        emergency_contact_number="+15550002222",
+    )
+    response = MagicMock(status_code=status_code)
+    response.json.side_effect = None if body else ValueError("no body")
+    response.json.return_value = body
+    with patch("emergency.threading.Thread") as workers, patch("emergency.requests.post", return_value=response):
+        assert emergency.send_test_alert()["ok"]
+        for worker in workers.call_args_list:
+            worker.kwargs["target"](*worker.kwargs["args"], **(worker.kwargs.get("kwargs") or {}))
+    state = emergency.step(persistent_critical_s=0, parked_safely=False, driver_responsive=True, fatigue_score=0, vehicle_speed_kmh=80)
+    assert state.contact_call_status == f"FAILED ({status_code})"
+    assert state.call_error.startswith(f"Emergency contact call: {expected}" if expected else "") and "911234567890" not in str(state.to_dict())
+    assert bool(state.call_error) == bool(expected)
+
+
+def test_twilio_trial_calls_use_a_url_without_personal_details():
+    emergency = EmergencyManager(
+        countdown_s=1, twilio_account_sid="AC_mock", twilio_auth_token="mock_token", twilio_from_number="+15550001111",
+        emergency_contact_number="+15550002222", driver_phone_number="+15550003333", driver_name="Private Name",
+    )
+    trial_error = {"code": 0, "message": "Invalid or disallowed parameters provided - trial accounts have limited parameter access"}
+
+    def post(url, **kwargs):
+        rejected = "Twiml" in kwargs["data"]
+        response = MagicMock(status_code=400 if rejected else 201)
+        response.json.return_value = trial_error if rejected else {}
+        return response
+
+    inputs = dict(persistent_critical_s=10, parked_safely=True, driver_responsive=False, fatigue_score=90, vehicle_speed_kmh=0)
+    with patch("emergency.threading.Thread") as workers, patch("emergency.requests.post", side_effect=post) as mocked:
+        emergency.step(**inputs, ts=100)
+        emergency.step(**inputs, ts=101)
+        for worker in workers.call_args_list:
+            worker.kwargs["target"](*worker.kwargs["args"], **(worker.kwargs.get("kwargs") or {}))
+        state = emergency.step(**inputs, ts=102)
+    retries = [c.kwargs["data"] for c in mocked.call_args_list if "Url" in c.kwargs["data"]]
+    assert {d["To"] for d in retries} == {"+15550002222", "+15550003333"}
+    assert all(d["Url"].startswith("https://twimlets.com/echo?Twiml=%3CResponse%3E") and "Private" not in d["Url"] for d in retries)
+    assert (state.contact_call_status, state.driver_call_status, state.call_error) == ("REQUESTED", "REQUESTED", "")
+
+
+@pytest.mark.parametrize("full_alert", [True, False])
+def test_test_calls_speak_the_real_alert_only_when_chosen(full_alert):
+    emergency = EmergencyManager(
+        twilio_account_sid="AC_mock", twilio_auth_token="mock_token", twilio_from_number="+15550001111",
+        emergency_contact_number="+15550002222", full_alert_on_tests=full_alert,
+    )
+    with patch("emergency.threading.Thread") as workers:
+        emergency.send_test_alert()
+    call = next(w.kwargs for w in workers.call_args_list if w.kwargs["args"][0] == "contact_call_status")
+    for text in (call["args"][2]["Twiml"], call["kwargs"]["trial_message"]):
+        assert ("fallen asleep" in text and "parked safely" in text) is full_alert
+        assert ("test call" in text) is not full_alert

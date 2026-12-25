@@ -4,6 +4,7 @@ export function useVoiceAlerts(data, muted) {
   const prevRiskRef = useRef(null)
   const prevModeRef = useRef(null)
   const prevSosRef = useRef(null)
+  const prevCallRef = useRef('')
   const prevRecoveryRef = useRef(null)
   const lastSpokenAtRef = useRef(0)
 
@@ -72,6 +73,12 @@ export function useVoiceAlerts(data, muted) {
         window.speechSynthesis.cancel()
       }
       prevSosRef.current = sos
+    }
+
+    const call = data.emergency?.contact_call_status ?? ''
+    if (call !== prevCallRef.current) {
+      if (/^(FAILED|ERROR)/.test(call)) speak('Warning. The emergency call did not go through.', true)
+      prevCallRef.current = call
     }
 
     if (canResume && !prevRecoveryRef.current) {

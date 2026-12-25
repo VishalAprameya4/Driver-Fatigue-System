@@ -81,6 +81,8 @@ class Settings:
     twilio_account_sid: str = os.getenv("TWILIO_ACCOUNT_SID", "")
     twilio_auth_token: str = os.getenv("TWILIO_AUTH_TOKEN", "")
     twilio_from_number: str = os.getenv("TWILIO_FROM_NUMBER", "")
+    # Speak the real emergency message on Twilio test and demo calls too.
+    sos_full_alert_on_tests: bool = _env_bool("SOS_FULL_ALERT_ON_TESTS", False)
     sos_voice_provider: str = os.getenv("SOS_VOICE_PROVIDER", "twilio")
     exotel_voice: ExotelVoice = field(default_factory=lambda: ExotelVoice(
         account_sid=os.getenv("EXOTEL_ACCOUNT_SID", ""),

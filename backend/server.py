@@ -62,6 +62,7 @@ class CpsOrchestrator:
             countdown_s=settings.sos_countdown_s,
             telegram_bot_token=settings.telegram_bot_token,
             telegram_chat_id=settings.telegram_chat_id,
+            full_alert_on_tests=settings.sos_full_alert_on_tests,
             twilio_account_sid=settings.twilio_account_sid,
             twilio_auth_token=settings.twilio_auth_token,
             twilio_from_number=settings.twilio_from_number,
