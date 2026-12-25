@@ -396,6 +396,7 @@ class CpsOrchestrator:
                 risk_state=fusion_res.state,
                 face_valid=features.valid and eye_source == "camera",
                 is_eyes_closed=t_state.is_eyes_closed,
+                eye_closed_s=t_state.eye_closed_duration_s,
                 is_microsleep=t_state.is_microsleep,
                 is_yawning=t_state.is_yawning,
                 is_drowsy_head_nod=t_state.is_drowsy_head_nod,

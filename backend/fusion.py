@@ -81,6 +81,7 @@ WEIGHTS = {
     "questionnaire": 0.10,
 }
 
+BLINK_MAX_S = 0.25  # shorter closures are ordinary blinks, not caution
 CAUTION_THRESHOLD = 25.0
 WARNING_THRESHOLD = 50.0
 CRITICAL_THRESHOLD = 75.0
@@ -269,7 +270,7 @@ class FusionEngine:
             composite = max(composite, CRITICAL_THRESHOLD)
             if sustained_sleep:
                 alerts.insert(0, "Sustained sleep · pulling over")
-        elif (inp.face_valid and inp.is_eyes_closed) or self._sleep_assist:
+        elif closure_s >= BLINK_MAX_S or self._sleep_assist:
             self.current_state = DriverRiskState.DEGRADED if serial_fault or mpu_fault else DriverRiskState.CAUTION
             self._pending_state = None
             if self._sleep_assist:

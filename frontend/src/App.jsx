@@ -1,191 +1,150 @@
-import { useCallback, useRef, useState } from 'react'
-import { Activity, CheckCircle2, Info } from 'lucide-react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'framer-motion'
+import { Activity, Clapperboard, Moon, PhoneCall, Route, Settings2, Sun, Sunset, Volume2, VolumeX, X } from 'lucide-react'
 import { useTelemetrySocket } from './hooks/useTelemetrySocket'
 import { useVoiceAlerts } from './hooks/useVoiceAlerts'
-import Header from './components/Header'
-import HighwaySim3D from './components/HighwaySim3D'
-import CameraFeedPanel, { DriverBehaviour } from './components/CameraFeedPanel'
-import SimControlBar from './components/SimControlBar'
-import RecoveryBanner from './components/RecoveryBanner'
-import AlertBanner from './components/AlertBanner'
-import FatigueGauge from './components/FatigueGauge'
-import MetricsGrid from './components/MetricsGrid'
-import SensorHealth from './components/SensorHealth'
-import DecisionExplainer from './components/DecisionExplainer'
-import FatigueTrendChart from './components/FatigueTrendChart'
-import EventTimeline from './components/EventTimeline'
-import {
-  CalibrationModal,
-  EmergencyConfigModal,
-  EmergencyNotice,
-  QuestionnaireModal,
-  TripAnalysisModal,
-} from './components/Modals'
+import { useAssistFeed } from './hud/useAssistFeed'
+import { useSteering } from './hud/useSteering'
+import { DriverCluster, RoadCluster, SpeedCluster } from './hud/Cluster'
+import StatusLine from './hud/StatusLine'
+import { Segmented, fmtTime } from './hud/ui'
+import { startingQuality } from './scene/quality'
 
-function ConnectingScreen({ ready, starting, startError, onStart }) {
-  return (
-    <main className="connecting-screen">
-      <div className="panel connecting-card">
-        <div className="brand-mark"><Activity size={22} aria-hidden="true" /></div>
-        <h1>Intelligent Driver Fatigue Assessment System</h1>
-        <p>Hold the steering model straight, then start monitoring.</p>
-        <button type="button" className="ui-button control-primary" disabled={!ready || starting} onClick={onStart}>
-          {starting ? 'Starting…' : 'Start monitoring'}
-        </button>
-        {!ready && <p role="status">Connecting to the backend…</p>}
-        {startError && <p role="alert">{startError}</p>}
-      </div>
-    </main>
-  )
+const HighwayScene = lazy(() => import('./scene/HighwayScene'))
+const drawer = (name) => lazy(() => import('./hud/drawers').then((m) => ({ default: m[name] })))
+const DRAWERS = {
+  demo: { title: 'Demo', icon: Clapperboard, body: drawer('DemoDrawer') },
+  driver: { title: 'Driver', icon: Activity, body: drawer('DriverDrawer') },
+  trip: { title: 'Trip', icon: Route, body: drawer('TripDrawer') },
+  sos: { title: 'SOS', icon: PhoneCall, body: drawer('SosDrawer') },
+  setup: { title: 'Setup', icon: Settings2, body: drawer('SetupDrawer') },
+}
+const VIEWS = [{ id: 'chase', label: 'Chase' }, { id: 'cockpit', label: 'Cockpit' }, { id: 'cinema', label: 'Cinematic' }, { id: 'top', label: 'Top' }]
+const TIMES = [{ id: 'day', label: 'Day', icon: Sun, title: 'Day' }, { id: 'golden', label: 'Sunset', icon: Sunset, title: 'Sunset' }, { id: 'night', label: 'Night', icon: Moon, title: 'Night' }]
+
+function useSaved(key, initial, allowed) {
+  const [v, set] = useState(() => {
+    let s = null
+    try { s = localStorage.getItem(key) } catch { /* private mode */ }
+    return allowed.includes(s) ? s : typeof initial === 'function' ? initial() : initial
+  })
+  useEffect(() => { try { localStorage.setItem(key, v) } catch { /* private mode */ } }, [key, v])
+  return [v, set]
 }
 
 export default function App() {
   const { data, wsConnected, error, sendCommand } = useTelemetrySocket()
   const [muted, setMuted] = useState(false)
+  const [open, setOpen] = useState(null)
+  const [view, setView] = useSaved('view', 'chase', VIEWS.map((v) => v.id))
+  const [tod, setTod] = useSaved('tod', 'golden', TIMES.map((t) => t.id))
+  const [quality, setQuality] = useSaved('graphics', startingQuality, ['high', 'medium', 'low'])
+  const [sceneReady, setSceneReady] = useState(false)
+  const [toast, setToast] = useState(null)
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState(null)
-  const [showCalModal, setShowCalModal] = useState(false)
-  const [showKssModal, setShowKssModal] = useState(false)
-  const [showTripModal, setShowTripModal] = useState(false)
-  const [showSosConfig, setShowSosConfig] = useState(false)
-  const [toast, setToast] = useState(null)
-  const toastTimerRef = useRef(null)
+  const toastTimer = useRef()
+
+  const stateRef = useRef(null)
+  stateRef.current = data
+  const active = data?.session_active === true
+  const physical = Boolean(data?.sensors?.uno_connected && data?.sensors?.mpu_healthy)
 
   useVoiceAlerts(data, muted || !wsConnected)
+  const { current: assist, log } = useAssistFeed(data)
 
-  const dispatchCommand = useCallback(
-    async (payload, fastFire = false) => {
-      const res = await sendCommand(payload, fastFire)
-      if (!fastFire && res && res.message) {
-        if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
-        setToast({ ok: res.ok !== false, text: res.message })
-        toastTimerRef.current = setTimeout(() => setToast(null), 3200)
-      }
-      return res
-    },
-    [sendCommand]
-  )
+  const send = useCallback(async (payload, fast = false) => {
+    const res = await sendCommand(payload, fast)
+    if (!fast && res?.message) {
+      clearTimeout(toastTimer.current)
+      setToast({ ok: res.ok !== false, text: res.message, id: Date.now() })
+      toastTimer.current = setTimeout(() => setToast(null), 2600)
+    }
+    return res
+  }, [sendCommand])
+  const steerSend = useCallback((p, f) => { if (stateRef.current?.session_active) sendCommand(p, f) }, [sendCommand])
+  const [steer, setSteer] = useSteering(physical || !active, steerSend)
 
-  async function startMonitoring() {
+  // Mount traffic by identity so 20 Hz telemetry never re-renders the scene.
+  const npcList = data?.vehicle?.npc_vehicles
+  const npcKey = active ? (npcList ?? []).map((n) => `${n.id}|${n.vehicle_type}|${n.color}`).join() : ''
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const npcs = useMemo(() => (npcKey ? npcList.map(({ id, vehicle_type, color }) => ({ id, vehicle_type, color })) : []), [npcKey])
+
+  useEffect(() => {
+    const key = (e) => {
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName) || e.ctrlKey || e.metaKey || e.altKey) return
+      if (e.key === 'Escape') setOpen(null)
+      if (e.key === 'v' || e.key === 'V') setView((v) => VIEWS[(VIEWS.findIndex((x) => x.id === v) + 1) % VIEWS.length].id)
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [setView])
+
+  const onReady = useCallback(() => setSceneReady(true), [])
+  const onSlow = useCallback(() => setQuality((q) => (q === 'high' ? 'medium' : 'low')), [setQuality])
+
+  async function start() {
     setStarting(true)
     setStartError(null)
-    try {
-      const result = await sendCommand({ action: 'start_session' })
-      if (!result?.ok) setStartError(result?.message || 'Could not start monitoring.')
-    } finally {
-      setStarting(false)
-    }
+    const r = await sendCommand({ action: 'start_session' })
+    if (!r?.ok) setStartError(r?.message || 'Could not start monitoring.')
+    setStarting(false)
   }
 
-  if (!data?.session_active) {
-    return <ConnectingScreen ready={wsConnected || Boolean(data)} starting={starting} startError={startError} onStart={startMonitoring} />
-  }
-
+  const Panel = open && DRAWERS[open]
   return (
-    <div className="dashboard-shell">
-      {/* Global Action Confirmation Toast */}
-      {toast && (
-        <div
-          role="status"
-          className={`fixed bottom-5 inset-x-4 sm:left-auto sm:right-5 z-[60] px-4 py-2.5 rounded-xl border shadow-2xl backdrop-blur-md flex items-center gap-2 text-xs font-medium ${
-            toast.ok
-              ? 'bg-slate-950/95 border-emerald-400/50 text-emerald-200'
-              : 'bg-slate-950/95 border-red-400/50 text-red-200'
-          }`}
-        >
-          {toast.ok ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <Info className="w-4 h-4 text-red-400" />}
-          <span>{toast.text}</span>
-        </div>
+    <div className={`app ${active ? 'is-active' : ''} ${open ? 'has-drawer' : ''}`}>
+      <div className={`stage ${sceneReady ? 'ready' : ''}`}>
+        <Suspense fallback={null}><HighwayScene stateRef={stateRef} npcs={npcs} tod={tod} view={view} quality={quality} onReady={onReady} onSlow={onSlow} /></Suspense>
+      </div>
+      <div className="scrim" aria-hidden="true" />
+
+      {!active ? (
+        <main className="start">
+          <h1>Intelligent Driver Fatigue Assessment System</h1>
+          <p>Hold the steering wheel straight, then start.</p>
+          <button type="button" className="btn btn-main btn-lg" disabled={!(wsConnected || data) || starting} onClick={start}>{starting ? 'Starting' : 'Start monitoring'}</button>
+          {!(wsConnected || data) && <p role="status" className="hint">Connecting to the backend</p>}
+          {startError && <p role="alert" className="hint bad">{startError}</p>}
+        </main>
+      ) : (
+        <>
+          <header className="top">
+            <div className="brand"><b>Driver Fatigue Assessment</b><span className="num">{fmtTime(data.trip_duration_s)}</span><span className="num">{((data.vehicle?.distance_m ?? 0) / 1000).toFixed(1)} km</span></div>
+            <div className="tools">
+              <Segmented label="Camera view" value={view} onChange={setView} options={VIEWS} />
+              <Segmented label="Time of day" value={tod} onChange={setTod} options={TIMES} />
+              <button type="button" className="icon-btn" aria-pressed={!muted} aria-label={muted ? 'Turn voice alerts on' : 'Mute voice alerts'} title={muted ? 'Voice alerts off' : 'Voice alerts on'} onClick={() => setMuted((m) => !m)}>{muted ? <VolumeX size={18} /> : <Volume2 size={18} />}</button>
+            </div>
+          </header>
+
+          <StatusLine assist={assist} emergency={data.emergency} recovery={data.recovery} vehicle={data.vehicle} offline={!wsConnected && Boolean(error)}
+            onCancelSos={() => send({ action: 'cancel_sos' })} onResume={() => send({ action: 'acknowledge_recovery' })} onSosDetails={() => setOpen('sos')} />
+
+          <main className="bottom">
+            <SpeedCluster v={data.vehicle ?? {}} />
+            <RoadCluster v={data.vehicle ?? {}} />
+            <DriverCluster data={data} onOpen={() => setOpen('driver')} />
+          </main>
+
+          <nav className="rail glass" aria-label="Panels">
+            {Object.entries(DRAWERS).map(([id, d]) => (
+              <button key={id} type="button" aria-pressed={open === id} onClick={() => setOpen(open === id ? null : id)}><d.icon size={20} strokeWidth={1.8} aria-hidden="true" /><span>{d.title}</span></button>
+            ))}
+          </nav>
+
+          <AnimatePresence>
+            {Panel && (
+              <motion.aside key="drawer" className="drawer" aria-label={Panel.title} initial={{ x: '104%' }} animate={{ x: 0 }} exit={{ x: '104%' }} transition={{ type: 'spring', stiffness: 380, damping: 40 }}>
+                <header><h2>{Panel.title}</h2><button type="button" className="icon-btn" aria-label="Close panel" onClick={() => setOpen(null)}><X size={18} /></button></header>
+                <div className="drawer-body" key={open}><Suspense fallback={null}><Panel.body data={data} send={send} log={log} steer={steer} setSteer={setSteer} physical={physical} quality={quality} setQuality={setQuality} /></Suspense></div>
+              </motion.aside>
+            )}
+          </AnimatePresence>
+          <AnimatePresence>{toast && <motion.p key={toast.id} role="status" className={`toast ${toast.ok ? '' : 'bad'}`} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>{toast.text}</motion.p>}</AnimatePresence>
+        </>
       )}
-
-      <Header
-        data={data}
-        wsConnected={wsConnected}
-        muted={muted}
-        onToggleMute={() => setMuted((m) => !m)}
-        onOpenCalibration={() => setShowCalModal(true)}
-        onOpenQuestionnaire={() => setShowKssModal(true)}
-        onOpenTripModal={() => setShowTripModal(true)}
-        onOpenSosConfig={() => setShowSosConfig(true)}
-        onResetTrip={() => {
-          if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-            window.speechSynthesis.cancel()
-          }
-          dispatchCommand({ action: 'reset_trip' })
-        }}
-      />
-
-      <main className="dashboard-main">
-        {error && !wsConnected && <p className="connection-error" role="status">{error}</p>}
-        <section id="overview" className="overview-grid" aria-label="Simulation overview">
-          <div className="dashboard-stack">
-            <HighwaySim3D data={data} />
-            <SimControlBar data={data} onSendCommand={dispatchCommand} />
-          </div>
-          <div className="dashboard-stack overview-monitor">
-            <EmergencyNotice
-              emergency={data.emergency}
-              vehicle={data.vehicle}
-              onCancelSos={() => dispatchCommand({ action: 'cancel_sos' })}
-            />
-            <RecoveryBanner
-              recovery={data.recovery}
-              onAcknowledge={() => dispatchCommand({ action: 'acknowledge_recovery' })}
-            />
-            <AlertBanner alerts={data.active_alerts} />
-            <CameraFeedPanel data={data} onSendCommand={dispatchCommand} />
-            <FatigueGauge score={data.fatigue_score} state={data.driver_state} />
-          </div>
-        </section>
-
-        <section id="driver-signals" className="dashboard-section" aria-labelledby="driver-signals-title">
-          <h2 id="driver-signals-title">Driver signals</h2>
-          <div className="signals-grid">
-            <MetricsGrid data={data} />
-            <DriverBehaviour data={data} />
-            <SensorHealth data={data} />
-          </div>
-        </section>
-
-        <section id="trip-activity" className="dashboard-section" aria-labelledby="trip-activity-title">
-          <h2 id="trip-activity-title">Trip activity</h2>
-          <div className="activity-grid">
-            <FatigueTrendChart history={data.fatigue_history} />
-            <EventTimeline timeline={data.timeline} />
-            <DecisionExplainer factors={data.contributing_factors} />
-          </div>
-        </section>
-
-        <footer className="dashboard-footer">
-          <span>Intelligent Driver Fatigue Assessment System</span>
-          <span className="metric-val">
-            Last sync {data.timestamp ? new Date(data.timestamp * 1000).toLocaleTimeString('en-IN', { hour12: false }) : '--'}
-          </span>
-        </footer>
-      </main>
-
-      {/* Interactive Modals */}
-      <CalibrationModal
-        open={showCalModal}
-        onClose={() => setShowCalModal(false)}
-        data={data}
-        onSendCommand={dispatchCommand}
-      />
-      <QuestionnaireModal
-        open={showKssModal}
-        onClose={() => setShowKssModal(false)}
-        initialKss={data.questionnaire?.kss ?? 3}
-        onSendCommand={dispatchCommand}
-      />
-      <EmergencyConfigModal
-        open={showSosConfig}
-        onClose={() => setShowSosConfig(false)}
-        onSendCommand={dispatchCommand}
-      />
-      <TripAnalysisModal
-        open={showTripModal}
-        onClose={() => setShowTripModal(false)}
-      />
     </div>
   )
 }

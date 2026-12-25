@@ -40,6 +40,9 @@ class RecoveryStatus:
         return asdict(self)
 
 
+BLINK_MAX_S = 0.25  # matches the long-blink threshold in temporal.py
+
+
 class RecoveryManager:
     def __init__(self, required_alert_s: float = 4.0):
         self.required_alert_s = required_alert_s
@@ -77,6 +80,7 @@ class RecoveryManager:
         is_drowsy_head_nod: bool,
         rel_yaw_deg: float,
         parked_safely: bool,
+        eye_closed_s: Optional[float] = None,
         ts: Optional[float] = None,
     ) -> RecoveryStatus:
         now = ts if ts is not None else time.time()
@@ -113,7 +117,15 @@ class RecoveryManager:
             and abs(rel_yaw_deg) < 28.0
         )
 
-        if is_microsleep or is_eyes_closed:
+        # An ordinary blink pauses the check; only a longer closure restarts it.
+        blinking = (
+            is_eyes_closed and not is_microsleep and self.sustained_alert_s > 0.0
+            and eye_closed_s is not None and eye_closed_s < BLINK_MAX_S
+        )
+
+        if blinking:
+            msg = f"Verifying sustained alertness ({self.sustained_alert_s:.1f}s / {self.required_alert_s:.1f}s)"
+        elif is_microsleep or is_eyes_closed:
             self.sustained_alert_s = 0.0
             self.phase = RecoveryPhase.INTERVENED
             msg = "Autonomous safety intervention active — driver unresponsive / eyes closed"

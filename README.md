@@ -22,7 +22,7 @@ Flash `firmware/uno_cps_node/uno_cps_node.ino` to your **Arduino Uno** via Ardui
 
 ---
 
-Hold the steering unit still in its intended straight-ahead position when pressing **Start monitoring**. The software uses the first healthy MPU6050 reading as the steering center. After moving or remounting the sensor, open **Calibrate** in the dashboard and select **Center Steering** while holding it still at the new center. Steering uses roll around the MPU6050’s X axis. If left and right are reversed, set `SEE_MPU_INVERT=1` in `backend/.env` and restart the backend.
+Hold the steering unit still in its intended straight-ahead position when pressing **Start monitoring**. The software uses the first healthy MPU6050 reading as the steering center. After moving or remounting the sensor, open **Setup** in the dashboard and select **Centre steering** while holding it still at the new center. Steering uses roll around the MPU6050’s X axis. If left and right are reversed, set `SEE_MPU_INVERT=1` in `backend/.env` and restart the backend.
 
 ## 2. Running the System
 
@@ -64,6 +64,12 @@ The backend accepts connections from this laptop only. Backend exposes:
 - Live Annotated MJPEG Stream: `http://127.0.0.1:8000/video_feed`
 - Black-Box Export: `/api/trip/summary` & `/api/trip/export?format=csv|json`
 
+### Dashboard
+
+The 3D scene fills the screen. Speed, road and driver numbers sit along the bottom, and one line at the top says what the car is correcting. Everything else is in the **Demo**, **Driver**, **Trip**, **SOS** and **Setup** panels. Press `V` to change camera, drag to look around, and double-click to reset the view.
+
+**For the best graphics**, make sure Windows runs your browser on the NVIDIA GPU: **Settings → System → Display → Graphics**, add your browser, choose **High performance**, then restart it. On integrated graphics the dashboard starts on Medium. Change it under **Setup → Graphics**. Asset licences are in `frontend/public/assets/CREDITS.md`.
+
 ### Terminal 2 — React + Three.js 3D Dashboard
 - **Windows PowerShell:**
   ```powershell
@@ -79,9 +85,9 @@ Open `http://localhost:5173` and select **Start monitoring**. The camera, Arduin
 
 ## 3. Emergency Communication Setup (Optional)
 
-Open **SOS setup** in the dashboard to configure the current session, or copy `backend/.env.example` to `backend/.env` to load settings at startup.
+Open **SOS** in the dashboard to configure the current session, or copy `backend/.env.example` to `backend/.env` to load settings at startup.
 
-- **Exotel calls:** Choose **Exotel** under **Call provider**, or set `SOS_VOICE_PROVIDER=exotel`. Under **Exotel connection**, enter the account region, account SID, API key, API token, and your ExoPhone caller ID. Obtain the credentials in the Exotel dashboard under **Settings → API Settings**. Exotel trials can only dial numbers verified on the account. [Exotel setup](https://developer.exotel.com/docs/getting-started/quickstart-first-call)
+- **Exotel calls:** Choose **Exotel** under **Provider**, or set `SOS_VOICE_PROVIDER=exotel`. Under **Exotel connection**, enter the account region, account SID, API key, API token, and your ExoPhone caller ID. Obtain the credentials in the Exotel dashboard under **Settings → API Settings**. Exotel trials can only dial numbers verified on the account. [Exotel setup](https://developer.exotel.com/docs/getting-started/quickstart-first-call)
 - **Exotel call flows:** In App Bazaar, publish two flows, each with **Greeting → Hangup**. When the recipient answers a live SOS, play “Hello. This is an emergency call from [driver name]’s driver safety system. The system detected signs that [driver name] may have fallen asleep at the wheel. The driver did not respond to the alert. If it is safe to do so, please check on the driver right away.” To preview the same message in the test flow, start with “This is a test. No action is needed. Here is the emergency message.” Paste the numeric IDs in **Live greeting flow ID** and **Test greeting flow ID**. The sleep demo and manual tests use the test flow. [Exotel Greeting applet](https://docs.exotel.com/business-phone-system/greeting-applet) · [Call flow API](https://developer.exotel.com/docs/voice-v1/api-reference/connect-to-flow)
 - **Exotel SMS:** Turn on **Use Exotel’s default trial SMS on tests** to send Exotel’s fixed test message to the verified emergency contact. Live SOS texts require the approved sender, DLT entity ID, template ID, and exact approved message body. To include a map link, use `https://maps.google.com/?q={#var#}` in the approved template. Give the dashboard location access on the driver’s device so a recent fix is available at dispatch. A GPS template is skipped when a recent fix is unavailable. [Exotel SMS API](https://developer.exotel.com/docs/sms-api/api-reference/send-sms) · [Exotel trial SMS](https://docs.exotel.com/messaging-apis/how-to-create-and-send-sms-on-your-exotel-trial-account)
 - **Twilio calls:** Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_FROM_NUMBER`. Use `EMERGENCY_CONTACT_NUMBER` and `DRIVER_PHONE_NUMBER` for the two recipients, both with a leading `+` and country code. Use numbers whose owners have agreed to receive the alerts. The emergency contact also receives an SMS request.
@@ -93,8 +99,8 @@ Open **SOS setup** in the dashboard to configure the current session, or copy `b
 
 ## 4. Bench Checks
 
-- Calibrate with eyes open and look straight ahead. With usable tracking, close your eyes for about 2 s to verify quiet autopilot. Reopen them before 5 s to verify that quiet autopilot finishes centering in a safe lane, then returns manual steering without an SOS. For a sustained closure of about 5 s, verify the continuous buzzer, simulated roadside parking and the SOS countdown in the side panel. The configured call is requested once the 10 s countdown ends and the car has stopped on the shoulder. Reopening the eyes does not cancel an armed SOS. The explicit Cancel SOS button remains available. The sleep demo keeps counting until the demo is stopped, cancelled, or reset. Verifying alertness and clicking **Resume Manual Control** re-arms SOS for the next episode. For another demo run, use the header’s **Reset trip** button and click **Simulate driver sleep** again for another test. Use the sleep demo for a test-labelled call to a configured contact. Camera and serial faults show on the dashboard without sounding the Uno buzzer.
-- Disconnect the Uno to verify steering returns to neutral and the dashboard reports degraded mode. Reconnect it and verify that steering resumes. If the mount shifted, select **Center Steering** again. Upload the updated sketch to enable the buzzer command timeout.
+- Calibrate with eyes open and look straight ahead. With usable tracking, close your eyes for about 2 s to verify quiet autopilot. Reopen them before 5 s to verify that quiet autopilot finishes centering in a safe lane, then returns manual steering without an SOS. For a sustained closure of about 5 s, verify the continuous buzzer, simulated roadside parking and the SOS countdown at the top of the screen. The configured call is requested once the 10 s countdown ends and the car has stopped on the shoulder. Reopening the eyes does not cancel an armed SOS. The explicit Cancel SOS button remains available. The sleep demo keeps counting until the demo is stopped, cancelled, or reset. Verifying alertness and clicking **Resume driving** re-arms SOS for the next episode. For another demo run, use **Reset trip** in the **Trip** panel, then **Put the driver to sleep** in the **Demo** panel. Use the sleep demo for a test-labelled call to a configured contact. Camera and serial faults show on the dashboard without sounding the Uno buzzer.
+- Disconnect the Uno to verify steering returns to neutral and the dashboard reports degraded mode. Reconnect it and verify that steering resumes. If the mount shifted, select **Centre steering** in **Setup** again. Upload the updated sketch to enable the buzzer command timeout.
 - Cover or disconnect the camera to verify the dashboard reports degraded mode. Uncover or reconnect it and confirm the live feed recovers. Use the test/demo SOS flow for bench runs.
 
 ## 5. Key CPS Capabilities Implemented

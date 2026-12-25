@@ -977,3 +977,24 @@ def test_api_rejects_other_websites(monkeypatch):
         blocked = client.post("/api/command", content='{"action":"start_session"}',
                               headers={"Origin": "https://evil.example", "Content-Type": "text/plain"})
         assert blocked.status_code == 422
+
+
+def test_ordinary_blinks_do_not_restart_recovery_or_raise_caution():
+    rm = RecoveryManager(required_alert_s=4.0)
+
+    def step(t, closed_s=0.0):
+        return rm.update(
+            DriverRiskState.SAFE, face_valid=True, is_eyes_closed=closed_s > 0, is_microsleep=False,
+            is_yawning=False, is_drowsy_head_nod=False, rel_yaw_deg=0.0, parked_safely=True,
+            eye_closed_s=closed_s, ts=t,
+        )
+
+    t, status = 100.0, None
+    for i in range(130):  # 5.2 s with a 120 ms blink every 2 s
+        t += 0.04
+        status = step(t, closed_s=0.04 * (i % 50 - 46) if i % 50 > 46 else 0.0)
+    assert status.can_acknowledge
+
+    status = step(t + 0.04, closed_s=0.3)
+    assert not status.can_acknowledge
+    assert status.sustained_alert_s == 0.0
