@@ -59,7 +59,7 @@ SOS provider credentials and phone numbers must be configured on each laptop. Gi
   ```bash
   bash start_backend.sh
   ```
-Backend exposes:
+The backend accepts connections from this laptop only. Backend exposes:
 - WebSocket Telemetry (20 Hz): `ws://127.0.0.1:8000/ws/telemetry`
 - Live Annotated MJPEG Stream: `http://127.0.0.1:8000/video_feed`
 - Black-Box Export: `/api/trip/summary` & `/api/trip/export?format=csv|json`
@@ -93,7 +93,7 @@ Open **SOS setup** in the dashboard to configure the current session, or copy `b
 
 ## 4. Bench Checks
 
-- Calibrate with eyes open and look straight ahead. With usable tracking, close your eyes for about 2 s to verify quiet autopilot. Reopen them before 5 s to verify immediate return to manual steering and no SOS. For a sustained closure of about 5 s, verify the continuous buzzer, simulated roadside parking and the SOS countdown in the side panel. The configured call is requested after the 10 s countdown if the driver remains unresponsive. Use the sleep demo for a test-labelled call to a configured contact. Camera and serial faults show on the dashboard without sounding the Uno buzzer.
+- Calibrate with eyes open and look straight ahead. With usable tracking, close your eyes for about 2 s to verify quiet autopilot. Reopen them before 5 s to verify that quiet autopilot finishes centering in a safe lane, then returns manual steering without an SOS. For a sustained closure of about 5 s, verify the continuous buzzer, simulated roadside parking and the SOS countdown in the side panel. The configured call is requested once the 10 s countdown ends and the car has stopped on the shoulder. Reopening the eyes does not cancel an armed SOS. The explicit Cancel SOS button remains available. The sleep demo keeps counting until the demo is stopped, cancelled, or reset. Verifying alertness and clicking **Resume Manual Control** re-arms SOS for the next episode. For another demo run, use the header’s **Reset trip** button and click **Simulate driver sleep** again for another test. Use the sleep demo for a test-labelled call to a configured contact. Camera and serial faults show on the dashboard without sounding the Uno buzzer.
 - Disconnect the Uno to verify steering returns to neutral and the dashboard reports degraded mode. Reconnect it and verify that steering resumes. If the mount shifted, select **Center Steering** again. Upload the updated sketch to enable the buzzer command timeout.
 - Cover or disconnect the camera to verify the dashboard reports degraded mode. Uncover or reconnect it and confirm the live feed recovers. Use the test/demo SOS flow for bench runs.
 

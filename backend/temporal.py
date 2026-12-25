@@ -130,6 +130,10 @@ class TemporalAnalyzer:
         self._last_valid_state = TemporalState()
         self._last_valid_ts = None
 
+    def reset_eye_closure(self) -> None:
+        self._eye_closed_since = None
+        self._microsleep_counted_this_closure = False
+
     def apply_calibration(
         self,
         ear_closed_threshold: float,
@@ -186,8 +190,7 @@ class TemporalAnalyzer:
         if self._last_valid_ts is not None:
             gap = now - self._last_valid_ts
             if gap > 0.30:
-                self._eye_closed_since = None
-                self._microsleep_counted_this_closure = False
+                self.reset_eye_closure()
                 self._yawn_start = self._eye_rub_start = None
                 self._yawn_counted = self._eye_rub_counted = False
                 self._high_yaw_since = self._deep_pitch_since = self._side_tilt_since = None

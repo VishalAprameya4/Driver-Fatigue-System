@@ -255,15 +255,16 @@ export function EmergencyNotice({ emergency, vehicle, onCancelSos }) {
   const countdown = emergency.state === 'COUNTDOWN'
   const test = emergency.incident_id?.startsWith('TEST-')
   const demo = emergency.incident_id?.startsWith('DEMO-')
+  const waitingForPark = countdown && emergency.countdown_remaining_s <= 0 && !vehicle?.parked_safely
   const title = test ? 'Test SOS' : demo ? 'Demo SOS' : countdown ? 'SOS countdown' : 'SOS dispatched'
 
   return (
     <aside className="panel sos-notice" aria-label="SOS status">
       <div className="sos-notice-heading">
         <strong role="status"><AlertOctagon size={16} aria-hidden="true" /> {title}</strong>
-        {countdown && <span className="metric-val">{Math.ceil(emergency.countdown_remaining_s ?? 0)} s</span>}
+        {countdown && !waitingForPark && <span className="metric-val">{Math.ceil(emergency.countdown_remaining_s ?? 0)} s</span>}
       </div>
-      <p>{test ? 'Configured contact test' : vehicle?.parked_safely ? 'Parked on shoulder' : 'Safe parking in progress'}</p>
+      <p>{test ? 'Configured contact test' : waitingForPark ? 'Call queued until the car stops on the shoulder' : vehicle?.parked_safely ? 'Parked on shoulder' : 'Safe parking in progress'}</p>
       {!countdown && (
         <div className="sos-notice-channel">
           <span>Emergency contact call</span>
@@ -281,6 +282,12 @@ export function EmergencyNotice({ emergency, vehicle, onCancelSos }) {
           </dl>
         )}
       </details>
+      {emergency.dispatch_log?.length > 0 && (
+        <details>
+          <summary>Dispatch log</summary>
+          <ul>{emergency.dispatch_log.map((line, index) => <li key={index}>{line}</li>)}</ul>
+        </details>
+      )}
       <button type="button" onClick={onCancelSos} className="sos-button sos-button-primary">
         {countdown ? 'Cancel SOS · I’m awake' : 'Close SOS notice'}
       </button>
@@ -398,7 +405,7 @@ export function EmergencyConfigModal({ open, onClose, onSendCommand }) {
   return (
     <ModalShell title="SOS setup" icon={PhoneCall} onClose={onClose} maxWidth="max-w-2xl">
       <form className="sos-config" onSubmit={(event) => { event.preventDefault(); save(false) }}>
-        <p className="sos-help">After the countdown, SEE requests a voice call to each saved number. Use the country code for both phones.</p>
+        <p className="sos-help">After the countdown, the system requests a voice call to each saved number. Enter both numbers with their country codes.</p>
 
         <div className="sos-recipient-grid">
           <fieldset>

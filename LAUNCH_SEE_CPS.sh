@@ -37,7 +37,7 @@ trap cleanup EXIT INT TERM
 
 # 3. Start Backend & Frontend
 echo "[3/4] Starting Backend (port 8000)..."
-(cd "$ROOT_DIR/backend" && "$VENV_DIR/bin/python" -m uvicorn server:app --host 0.0.0.0 --port 8000) &
+(cd "$ROOT_DIR/backend" && "$VENV_DIR/bin/python" -m uvicorn server:app --host 127.0.0.1 --port 8000) &
 BACK_PID=$!
 
 echo "[4/4] Starting Frontend (port 5173)..."

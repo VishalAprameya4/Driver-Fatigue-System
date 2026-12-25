@@ -469,13 +469,45 @@ def test_pong_cannot_keep_stale_steering_alive():
     assert state.steering_input == 0.0
 
 
-def test_verified_driver_response_cancels_pending_sos():
+def test_pending_sos_requires_explicit_cancellation():
     emergency = EmergencyManager(unresponsive_trigger_s=4.0, countdown_s=5.0)
     params = dict(parked_safely=False, fatigue_score=85.0, vehicle_speed_kmh=28.0)
     status = emergency.step(5.0, driver_responsive=False, ts=100.0, **params)
     assert status.state == SosState.COUNTDOWN.value
+    status = emergency.step(0.0, driver_responsive=True, ts=104.0, **params)
+    assert status.state == SosState.COUNTDOWN.value
+    assert emergency.cancel("Driver pressed Cancel SOS", ts=104.1)
     status = emergency.step(0.0, driver_responsive=True, ts=105.0, **params)
     assert status.state == SosState.ABORTED.value
+
+
+def test_exotel_demo_dispatches_again_after_reset_and_stops_when_cancelled():
+    emergency = EmergencyManager(
+        voice_provider="exotel",
+        exotel=ExotelVoice(account_sid="example", api_key="key", api_token="token",
+                          from_number="0123456789", flow_id="1000", test_flow_id="2000"),
+        emergency_contact_number="+15550002222",
+        countdown_s=10.0,
+    )
+    params = dict(parked_safely=False, fatigue_score=85.0, vehicle_speed_kmh=28.0, is_demo=True)
+    with patch("emergency.threading.Thread") as workers:
+        for start in (100.0, 120.0):
+            assert emergency.step(5.0, driver_responsive=False, ts=start, **params).state == "COUNTDOWN"
+            status = emergency.step(0.0, driver_responsive=True, ts=start + 10.0, **params)
+            assert status.state == "COUNTDOWN"
+            assert status.countdown_remaining_s == 0.0
+            parked = {**params, "parked_safely": True, "vehicle_speed_kmh": 0.0}
+            status = emergency.step(0.0, driver_responsive=True, ts=start + 11.0, **parked)
+            assert status.state == "DISPATCHED"
+            assert status.incident_id.startswith("DEMO-")
+            assert status.contact_call_status == "SENDING"
+            emergency.reset()
+        assert workers.call_count == 2
+        assert all(call.kwargs["args"][2]["Url"].endswith("/2000") for call in workers.call_args_list)
+        emergency.step(5.0, driver_responsive=False, ts=140.0, **params)
+        assert emergency.cancel("Sleep demo stopped", ts=141.0, demo_only=True)
+        emergency.step(0.0, driver_responsive=False, ts=151.0, **params)
+        assert workers.call_count == 2
 
 
 def test_fusion_fault_tolerance_and_ir_consensus():
@@ -531,7 +563,7 @@ def test_live_eye_closure_drives_quiet_takeover_then_parking_and_phone_call():
         emergency_contact_number="+15550002222",
     )
     system.vision = MagicMock(camera_open=True)
-    frames = [(step / 20, 0.10 if step < 55 or step >= 80 else 0.30) for step in range(520)]
+    frames = [(step / 20, 0.10 if step < 55 or 80 <= step < 260 else 0.30) for step in range(520)]
     snapshots = []
     clock = types.SimpleNamespace(now=1000.0)
     fake_time = types.SimpleNamespace(time=lambda: clock.now)
@@ -584,11 +616,80 @@ def test_live_eye_closure_drives_quiet_takeover_then_parking_and_phone_call():
     assert critical["emergency"]["incident_id"].startswith("SOS-")
     assert buzzer == "CRITICAL"
     assert snapshots[-1][0]["vehicle"]["parked_safely"]
+    assert snapshots[379][0]["emergency"]["state"] == "COUNTDOWN"
     assert snapshots[-1][0]["emergency"]["state"] == "DISPATCHED"
+    assert next(state for state, _ in snapshots if state["emergency"]["state"] == "DISPATCHED")["vehicle"]["parked_safely"]
     calls = [request for request in post.call_args_list if request.args[0].endswith("/Calls.json")]
     assert len(calls) == 1
     assert calls[0].kwargs["data"]["To"] == "+15550002222"
     assert "may have fallen asleep" in calls[0].kwargs["data"]["Twiml"]
+
+
+def test_sleep_assist_finishes_centering_after_eyes_reopen():
+    from vehicle_sim import LANE_CENTERS, NpcVehicle
+
+    sim = HighwayVehicleSimulator()
+    sim.ego_x = 1.95  # Between centre and right lanes, marginally closer to the blocked right lane.
+    sim.npcs = [NpcVehicle("blocker", 2, LANE_CENTERS[2], 12.0, 72.0, "truck", "#fff")]
+    state = sim.step(0.05, DriverRiskState.CAUTION, 1.0, 0.0, False, False, sleep_assist=True)
+    assert state.control_mode == ControlMode.SLEEP_ASSIST.value
+    assert state.target_lane == 1
+
+    state = sim.step(0.05, DriverRiskState.SAFE, 1.0, 0.0, False, False)
+    assert state.control_mode == ControlMode.SLEEP_ASSIST.value
+    assert state.target_lane == 1
+    for _ in range(200):
+        state = sim.step(0.05, DriverRiskState.SAFE, 0.0, 0.0, False, False)
+        if state.control_mode == ControlMode.MANUAL.value:
+            break
+    assert state.control_mode == ControlMode.MANUAL.value
+    assert abs(state.x_m - LANE_CENTERS[1]) <= 0.15
+    assert not state.safe_park_active
+
+
+@pytest.mark.parametrize("scenario", ["rear_approach", "stopped_ahead", "side_by_side"])
+def test_traffic_does_not_intersect_ego(scenario):
+    from vehicle_sim import BUMPER_GAP_M, EGO_HALF_LENGTH_M, NpcVehicle, VEHICLE_SIDE_GAP_M
+
+    sim = HighwayVehicleSimulator()
+    steer = 0.0
+    if scenario == "rear_approach":
+        traffic = NpcVehicle("rear", 1, 0.0, -12.0, 125.0, "sedan", "#fff")
+    elif scenario == "stopped_ahead":
+        traffic = NpcVehicle("front", 1, 0.0, 7.1, 0.0, "truck", "#fff")
+    else:
+        traffic = NpcVehicle("side", 2, 3.6, 0.0, 82.0, "suv", "#fff")
+        sim.ego_speed_kmh = 82.0
+        steer = 1.0
+    sim.npcs = [traffic]
+    gap = EGO_HALF_LENGTH_M + traffic.half_length + BUMPER_GAP_M
+    for _ in range(80):
+        sim.step(0.1, DriverRiskState.SAFE, steer, 0.0, False, False)
+        assert abs(traffic.x - sim.ego_x) >= VEHICLE_SIDE_GAP_M or abs(traffic.rel_z) >= gap - 1e-6
+
+    if scenario == "rear_approach":
+        assert traffic.rel_z == pytest.approx(-gap)
+        sim.step(0.1, DriverRiskState.SAFE, 0.0, 0.0, False, False)
+        assert traffic.braking
+    elif scenario == "stopped_ahead":
+        assert traffic.rel_z == pytest.approx(gap)
+        assert sim.ego_speed_kmh == pytest.approx(0.0)
+    else:
+        assert sim.ego_x > 0.0
+        assert traffic.x - sim.ego_x >= VEHICLE_SIDE_GAP_M
+
+
+def test_adjacent_traffic_can_pass_ego_without_braking():
+    from vehicle_sim import NpcVehicle
+
+    sim = HighwayVehicleSimulator()
+    traffic = NpcVehicle("passing", 0, -3.6, -12.0, 110.0, "sedan", "#fff")
+    sim.npcs = [traffic]
+    for _ in range(60):
+        sim.step(0.1, DriverRiskState.SAFE, 0.0, 0.0, False, False)
+    assert traffic.rel_z > 20.0
+    assert traffic.speed_kmh == pytest.approx(110.0)
+    assert not traffic.braking
 
 
 def test_closed_loop_safe_parking_recovery_and_emergency():
@@ -765,3 +866,114 @@ def test_fastapi_endpoints_and_websocket(monkeypatch):
         assert reset_res["ok"] is True
         assert server.orchestrator.demo_sleep_override is False
         assert server.orchestrator.questionnaire_kss == 3
+
+
+def _fusion_inputs(state, face_valid):
+    return FusionInputs(
+        perclos=state.perclos, avg_blink_duration_ms=state.avg_blink_duration_ms,
+        is_eyes_closed=state.is_eyes_closed, eye_closed_duration_s=state.eye_closed_duration_s,
+        is_microsleep=state.is_microsleep, is_yawning=False, yawn_count_window=0, is_eye_rubbing=False,
+        eye_rub_count_window=0, is_looking_away=False, is_drowsy_head_nod=False, is_side_head_tilt=False,
+        face_valid=face_valid, face_lost_duration_s=state.face_lost_duration_s, camera_open=True,
+        camera_usable=True, camera_fault_reason="ok", ir_present=None, uno_connected=True,
+        uno_ever_connected=True, mpu_healthy=True, mpu_wobble_score=0.0, questionnaire_risk=15.0,
+    )
+
+
+@pytest.mark.parametrize("closed_s, override_ends, parks", [(3.0, False, True), (0.0, False, False), (3.0, True, False)])
+def test_slumping_out_of_view_while_asleep_still_parks_and_starts_sos(closed_s, override_ends, parks):
+    temporal, fusion, sim, emergency = TemporalAnalyzer(), FusionEngine(), HighwayVehicleSimulator(), EmergencyManager()
+    result = vehicle = sos = None
+    for tick in range(1000):
+        elapsed = tick * 0.04
+        face = elapsed < 2.0 + closed_s
+        ear = 0.30 if elapsed < 2.0 else 0.08
+        if override_ends and result is not None and result.sleep_assist and not face:
+            fusion.reset_sleep_assist()  # The server does this when the sleep demo stops.
+        state = temporal.update(ear, 0.14, 0, 0, 0, False, face, ts=100.0 + elapsed)
+        result = fusion.evaluate(_fusion_inputs(state, face), ts=100.0 + elapsed)
+        vehicle = sim.step(0.04, result.state, 0.0, result.persistent_critical_s, False, False, result.sleep_assist)
+        sos = emergency.step(result.persistent_critical_s, vehicle.parked_safely, False, result.score,
+                             vehicle.speed_kmh, ts=100.0 + elapsed)
+    if parks:
+        assert result.state == DriverRiskState.CRITICAL
+        assert vehicle.parked_safely and vehicle.hazard_lights
+        assert sos.state == "DISPATCHED"
+    else:
+        assert result.state == DriverRiskState.NO_DRIVER
+        assert vehicle.control_mode == ControlMode.PARKED_STANDBY.value
+        assert sos.state == "IDLE"
+
+
+def test_sos_rearms_after_verified_recovery_or_manual_test():
+    emergency = EmergencyManager(countdown_s=5.0)
+    awake = dict(persistent_critical_s=0.0, parked_safely=True, driver_responsive=True, fatigue_score=10.0, vehicle_speed_kmh=0.0)
+    asleep = {**awake, "persistent_critical_s": 6.0, "driver_responsive": False}
+    emergency.step(**asleep, ts=100.0)
+    assert emergency.step(**asleep, ts=106.0).state == "DISPATCHED"
+    # The same episode never dispatches twice.
+    assert emergency.step(**asleep, ts=130.0).state == "DISPATCHED"
+    emergency.rearm()
+    assert emergency.step(**awake, ts=140.0).state == "DISPATCHED"
+    assert emergency.step(**asleep, ts=150.0).state == "COUNTDOWN"
+
+    emergency.reset()
+    assert emergency.send_test_alert()["ok"]
+    assert emergency.step(**awake, ts=200.0).state == "DISPATCHED"
+    status = emergency.step(**asleep, ts=201.0)
+    assert status.state == "COUNTDOWN"
+    assert status.incident_id.startswith("SOS-")
+
+
+def test_resume_manual_control_rearms_sos():
+    from server import CpsOrchestrator
+
+    system = CpsOrchestrator(start_hardware=False)
+    system._worker_thread = MagicMock()
+    system.emergency = EmergencyManager()
+    system.emergency.state = SosState.DISPATCHED
+    system.recovery.latched = True
+    system.recovery.phase = RecoveryPhase.AWAITING_ACK
+    assert system.handle_command({"action": "acknowledge_recovery"})["ok"]
+    status = system.emergency.step(6.0, True, False, 90.0, 0.0, ts=100.0)
+    assert status.state == "COUNTDOWN"
+
+
+def test_resuming_from_shoulder_moves_smoothly_back_to_driving_lanes():
+    from vehicle_sim import LANE_CENTERS, MANUAL_RIGHT_LIMIT
+
+    sim = HighwayVehicleSimulator()
+    sim.npcs = []
+    sim.ego_x, sim.ego_speed_kmh = LANE_CENTERS[3], 0.0
+    sim.parked_safely = sim._safe_park_latched = True
+    previous = sim.ego_x
+    for tick in range(300):
+        state = sim.step(0.04, DriverRiskState.SAFE, 1.0, 0.0, False, tick == 0)
+        assert state.control_mode == ControlMode.MANUAL.value
+        assert abs(sim.ego_x - previous) < 0.15
+        previous = sim.ego_x
+    assert sim.ego_x <= MANUAL_RIGHT_LIMIT
+
+
+def test_api_rejects_other_websites(monkeypatch):
+    from fastapi.testclient import TestClient
+    from starlette.websockets import WebSocketDisconnect
+    import server
+
+    monkeypatch.setattr(server, "orchestrator", server.CpsOrchestrator(start_hardware=False))
+    with TestClient(server.app) as client:
+        for origin, allowed in (("http://localhost:5173", True), ("http://127.0.0.1:5173", True), ("https://evil.example", False)):
+            headers = {"Origin": origin}
+            response = client.get("/api/state", headers=headers)
+            assert (response.headers.get("access-control-allow-origin") == origin) is allowed
+            if allowed:
+                with client.websocket_connect("/ws/telemetry", headers=headers) as ws:
+                    assert ws.receive_json()["session_active"] is False
+            else:
+                with pytest.raises(WebSocketDisconnect):
+                    with client.websocket_connect("/ws/telemetry", headers=headers):
+                        pass
+        # Commands sent as a "simple" cross-site form post are not accepted.
+        blocked = client.post("/api/command", content='{"action":"start_session"}',
+                              headers={"Origin": "https://evil.example", "Content-Type": "text/plain"})
+        assert blocked.status_code == 422

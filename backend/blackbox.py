@@ -40,6 +40,8 @@ CSV_FIELDS = [
     "speed_kmh",
     "lane",
     "sos_state",
+    "contact_call_status",
+    "driver_call_status",
     "recovery_phase",
     "cv_latency_ms",
     "serial_rtt_ms",
@@ -64,6 +66,7 @@ class BlackBoxRecorder:
             self._prev_risk = None
             self._prev_mode = None
             self._prev_sos = None
+            self._prev_call_statuses = None
             self._prev_recovery = None
 
             self.records: list[dict] = []
@@ -139,6 +142,12 @@ class BlackBoxRecorder:
                     self._append_timeline_locked(f"{label} activated", level)
                 elif sos == "ABORTED":
                     self._append_timeline_locked("Emergency SOS aborted by driver", "INFO")
+            call_statuses = tuple(payload["emergency"].get(key) for key in ("contact_call_status", "driver_call_status"))
+            if self._prev_call_statuses != call_statuses:
+                for label, status in zip(("Emergency contact call", "Driver call"), call_statuses):
+                    if status and status != "STANDBY":
+                        transitions.append(f"{label} -> {status}")
+                self._prev_call_statuses = call_statuses
             if self._prev_recovery != rec_phase and payload["recovery"]["manual_release_pulse"]:
                 self.stats["recovery_verifications"] += 1
                 self._append_timeline_locked("Driver alertness verified — manual control restored", "INFO")
@@ -195,6 +204,8 @@ class BlackBoxRecorder:
                 "speed_kmh": payload["vehicle"]["speed_kmh"],
                 "lane": payload["vehicle"]["current_lane"],
                 "sos_state": sos,
+                "contact_call_status": call_statuses[0],
+                "driver_call_status": call_statuses[1],
                 "recovery_phase": rec_phase,
                 "cv_latency_ms": payload["latency"]["cv_ms"],
                 "serial_rtt_ms": payload["latency"]["serial_rtt_ms"],

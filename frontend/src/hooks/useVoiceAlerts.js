@@ -34,7 +34,7 @@ export function useVoiceAlerts(data, muted) {
     const risk = data.driver_state
     const mode = data.vehicle?.control_mode
     const sos = data.emergency?.state
-    const rec = data.recovery?.phase
+    const canResume = data.recovery?.can_acknowledge === true
 
     if (risk !== prevRiskRef.current) {
       if (risk === 'CAUTION' && !data.driver?.eyes_closed) {
@@ -65,7 +65,7 @@ export function useVoiceAlerts(data, muted) {
     if (sos !== prevSosRef.current) {
       if (sos === 'COUNTDOWN') {
         const seconds = Math.ceil(data.emergency?.countdown_remaining_s ?? 10)
-        speak('Driver unresponsive. SOS in ' + seconds + ' seconds. Press cancel to stop the alert.', true)
+        speak('Driver unresponsive. SOS countdown, ' + seconds + ' seconds. The call will start once safely parked.', true)
       } else if (sos === 'DISPATCHED') {
         speak(/^(TEST|DEMO)-/.test(data.emergency?.incident_id || '') ? 'SOS test started.' : 'SOS activated.', true)
       } else if (sos === 'ABORTED' || sos === 'IDLE') {
@@ -74,11 +74,9 @@ export function useVoiceAlerts(data, muted) {
       prevSosRef.current = sos
     }
 
-    if (rec !== prevRecoveryRef.current) {
-      if (rec === 'AWAITING_ACK') {
-        speak('Alertness verified. Click Resume Manual Control to continue driving.', true)
-      }
-      prevRecoveryRef.current = rec
+    if (canResume && !prevRecoveryRef.current) {
+      speak('Alertness verified. Click Resume Manual Control to continue driving.', true)
     }
+    prevRecoveryRef.current = canResume
   }, [data, muted])
 }

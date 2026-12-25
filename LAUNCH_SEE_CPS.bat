@@ -70,7 +70,7 @@ REM --- 3. Launch Backend (FastAPI + CV + Arduino Serial) ---
 powershell -NoProfile -Command "try { $r = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8000/api/health' -TimeoutSec 1; if ($r.StatusCode -eq 200) { exit 0 } else { exit 1 } } catch { exit 1 }" >nul 2>&1
 if errorlevel 1 (
     echo [3/4] Starting Backend Server on port 8000...
-    start "SEE CPS Backend" cmd /k "cd backend && .venv\Scripts\python.exe -m uvicorn server:app --host 0.0.0.0 --port 8000"
+    start "SEE CPS Backend" cmd /k "cd backend && .venv\Scripts\python.exe -m uvicorn server:app --host 127.0.0.1 --port 8000"
 ) else (
     echo [3/4] Backend already running on port 8000.
 )

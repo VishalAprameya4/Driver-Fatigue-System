@@ -1,45 +1,9 @@
 import cv2
 import mediapipe as mp
 import numpy as np
-import threading
-import multiprocessing
 import time
 import sys
 from collections import deque
-
-NUM_CORES = multiprocessing.cpu_count()
-
-def _worker(i):
-    try:
-        import ctypes
-        ctypes.windll.kernel32.SetProcessAffinityMask(
-            ctypes.windll.kernel32.GetCurrentProcess(), 1 << (i % NUM_CORES))
-    except Exception:
-        pass
-    arr = np.ones(2048 * 2048, dtype=np.float32)
-    x = float(i + 1.1)
-    c = 0
-    while True:
-        x = (x * 1.0000001 + 0.9999999) % 1e10
-        arr *= 1.000001
-        arr += x
-        arr[:] = arr[::-1]
-        c += 1
-        if c % 500 == 0:
-            np.linalg.svd(arr[:512*512].reshape(512, 512), full_matrices=False)
-
-def _ram():
-    chunks = []
-    while True:
-        try:
-            c = np.random.rand(200 * 1024 * 1024 // 8).astype(np.float64)
-            c *= 3.14
-            chunks.append(c)
-            if len(chunks) > 4:
-                del chunks[0]
-        except MemoryError:
-            chunks.clear()
-        time.sleep(0.01)
 
 mp_fm   = mp.solutions.face_mesh
 mp_hd   = mp.solutions.hands
@@ -58,21 +22,9 @@ seg       = mp_sg.SelfieSegmentation(model_selection=1)
 
 def _cv(frame):
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    bil = frame.copy()
-    for _ in range(15):
-        bil = cv2.bilateralFilter(bil, d=25, sigmaColor=75, sigmaSpace=75)
     blurred = gray.copy()
     for _ in range(15):
         blurred = cv2.GaussianBlur(blurred, (21, 21), 0)
-    dft_src = np.float32(gray)
-    for _ in range(6):
-        dft = cv2.dft(dft_src, flags=cv2.DFT_COMPLEX_OUTPUT)
-        dft_src = cv2.idft(dft, flags=cv2.DFT_SCALE | cv2.DFT_REAL_OUTPUT)
-    pyr = [gray.copy()]
-    for _ in range(8):
-        pyr.append(cv2.pyrDown(pyr[-1]))
-    for i in range(len(pyr) - 2, -1, -1):
-        pyr[i] = cv2.pyrUp(pyr[i+1], dstsize=(pyr[i].shape[1], pyr[i].shape[0]))
     left  = cv2.resize(gray, (640, 480))
     right = cv2.flip(left, 1)
     stereo = cv2.StereoSGBM_create(
@@ -89,19 +41,6 @@ def _cv(frame):
     for cnt in contours:
         if len(cnt) >= 5:
             cv2.drawContours(hull_frame, [cv2.convexHull(cnt)], -1, (0, 255, 0), 1)
-    cv2.HoughLinesP(edges, 1, np.pi/180, 50, minLineLength=30, maxLineGap=10)
-    cv2.HoughCircles(blurred, cv2.HOUGH_GRADIENT, 1.2, 30, param1=80, param2=40)
-    for cs_fwd, cs_inv in [
-        (cv2.COLOR_BGR2HSV, cv2.COLOR_HSV2BGR),
-        (cv2.COLOR_BGR2LAB, cv2.COLOR_LAB2BGR),
-        (cv2.COLOR_BGR2YUV, cv2.COLOR_YUV2BGR),
-        (cv2.COLOR_BGR2LUV, cv2.COLOR_LUV2BGR),
-        (cv2.COLOR_BGR2XYZ, cv2.COLOR_XYZ2BGR),
-        (cv2.COLOR_BGR2YCrCb, cv2.COLOR_YCrCb2BGR),
-        (cv2.COLOR_BGR2HLS, cv2.COLOR_HLS2BGR),
-        (cv2.COLOR_BGR2HSV_FULL, cv2.COLOR_HSV2BGR_FULL),
-    ]:
-        cv2.cvtColor(cv2.cvtColor(frame, cs_fwd), cs_inv)
     return disp_vis, sobel, edges, hull_frame
 
 fps_history = deque(maxlen=60)
@@ -113,10 +52,6 @@ def _hud(frame, fps, fw, fh):
                 0.55, (0, 255, 0), 1, cv2.LINE_AA)
 
 def main():
-    for i in range(NUM_CORES):
-        multiprocessing.Process(target=_worker, args=(i,), daemon=True).start()
-    threading.Thread(target=_ram, daemon=True).start()
-
     cap = cv2.VideoCapture(0)
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
@@ -204,5 +139,4 @@ def main():
     face_mesh.close(); hands.close(); pose.close(); seg.close()
 
 if __name__ == "__main__":
-    multiprocessing.freeze_support()
     main()

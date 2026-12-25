@@ -72,8 +72,6 @@ button svg, .panel-icon svg, .rail-item svg { flex-shrink: 0; }
   box-shadow: none;
 }
 .dashboard-brand strong { display: block; font: 800 21px/1.1 var(--display); letter-spacing: .02em; }
-.dashboard-brand small { color: #e8bc80; font-size: 12px; font-weight: 700; }
-.dashboard-brand strong + span { display: block; color: #c4c6b6; font-size: .69rem; margin-top: 3px; }
 .rail-group { display: grid; gap: 4px; min-width: 0; }
 .rail-tools { border-top: 1px solid #505449; padding-top: 19px; }
 .rail-tools h2 { color: #bcbfb1; font-size: .66rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; margin: 0 0 7px 11px; }

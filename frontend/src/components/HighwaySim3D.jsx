@@ -562,7 +562,7 @@ function DaylightHighway({ telemetryRef }) {
 }
 
 // ── Sculpted Ego Autonomous Safety Sedan ─────────────────────────────────────
-function EgoCar({ telemetryRef, geos }) {
+function EgoCar({ telemetryRef, geos, renderedEgoX }) {
   const carRef = useRef()
   const wheelRefs = useRef([])
   const frontPivotRefs = useRef([])
@@ -586,6 +586,7 @@ function EgoCar({ telemetryRef, geos }) {
     smoothXRef.current = THREE.MathUtils.lerp(smoothXRef.current, v.x_m || 0, alpha)
     smoothHeadingRef.current = THREE.MathUtils.lerp(smoothHeadingRef.current, v.heading_deg || 0, alpha)
 
+    renderedEgoX.current = smoothXRef.current
     carRef.current.position.x = smoothXRef.current
     carRef.current.rotation.y = -THREE.MathUtils.degToRad(smoothHeadingRef.current)
     carRef.current.rotation.z = THREE.MathUtils.degToRad((v.steering_wheel_deg || 0) * 0.022)
@@ -629,9 +630,9 @@ function EgoCar({ telemetryRef, geos }) {
 
     if (lkaGuidesRef.current) {
       lkaGuidesRef.current.visible = ['ASSISTED_LKA', 'DEGRADED_ASSIST', 'SLEEP_ASSIST'].includes(v.control_mode)
-      lkaGuidesRef.current.position.x = LANE_CENTERS[Math.min(2, v.current_lane ?? 1)]
+      lkaGuidesRef.current.position.x = LANE_CENTERS[Math.min(2, (v.control_mode === 'SLEEP_ASSIST' ? v.target_lane : v.current_lane) ?? 1)]
     }
-  })
+  }, -1)
 
   const wheelOffsets = [
     [-0.90, 0.37, -1.30, true],
@@ -782,7 +783,7 @@ function EgoCar({ telemetryRef, geos }) {
 }
 
 // ── Detailed Sculpted NPC Sedans, SUVs & Cargo Trucks ────────────────────────
-function NpcTraffic({ telemetryRef, geos }) {
+function NpcTraffic({ telemetryRef, geos, renderedEgoX }) {
   const groupRefs = useRef({})
   const npcs = telemetryRef.current.vehicle?.npc_vehicles || []
 
@@ -793,13 +794,19 @@ function NpcTraffic({ telemetryRef, geos }) {
       const grp = groupRefs.current[npc.id]
       if (!grp) return
       const targetZ = -npc.rel_z
-      if (Math.abs(targetZ - grp.position.z) > 35 || grp.userData.init !== true) {
-        grp.position.set(npc.x, 0, targetZ)
-        grp.userData.init = true
-      } else {
-        grp.position.x = THREE.MathUtils.lerp(grp.position.x, npc.x, alpha)
-        grp.position.z = THREE.MathUtils.lerp(grp.position.z, targetZ, alpha)
+      const previousZ = grp.position.z
+      const snap = Math.abs(targetZ - previousZ) > 35 || grp.userData.init !== true
+      let nextZ = snap ? targetZ : THREE.MathUtils.lerp(previousZ, targetZ, alpha)
+
+      // Keep interpolation outside the ego envelope even when its rendered
+      // lane change is slightly behind the latest physics snapshot.
+      if (Math.abs(npc.x - renderedEgoX.current) < 2.9) {
+        const gap = npc.vehicle_type === 'truck' ? 7.0 : 6.2
+        const side = Math.sign(snap ? targetZ : previousZ) || Math.sign(targetZ) || 1
+        nextZ = side * Math.max(gap, side * nextZ)
       }
+      grp.position.set(npc.x, 0, nextZ)
+      grp.userData.init = true
     })
   })
 
@@ -930,6 +937,7 @@ function SteeringWheelIcon({ angleDeg }) {
 
 function SceneWorld({ telemetryRef, viewMode }) {
   const geos = useVehicleGeometries()
+  const renderedEgoX = useRef(0)
   return (
     <>
       <color attach="background" args={['#b8dcf5']} />
@@ -973,8 +981,8 @@ function SceneWorld({ telemetryRef, viewMode }) {
 
       <CameraRig telemetryRef={telemetryRef} viewMode={viewMode} />
       <DaylightHighway telemetryRef={telemetryRef} />
-      <EgoCar telemetryRef={telemetryRef} geos={geos} />
-      <NpcTraffic telemetryRef={telemetryRef} geos={geos} />
+      <EgoCar telemetryRef={telemetryRef} geos={geos} renderedEgoX={renderedEgoX} />
+      <NpcTraffic telemetryRef={telemetryRef} geos={geos} renderedEgoX={renderedEgoX} />
     </>
   )
 }

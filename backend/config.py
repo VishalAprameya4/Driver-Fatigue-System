@@ -42,7 +42,7 @@ def _env_bool(name: str, default: bool) -> bool:
 @dataclass
 class Settings:
     # Server
-    host: str = os.getenv("SEE_HOST", "0.0.0.0")
+    host: str = os.getenv("SEE_HOST", "127.0.0.1")
     port: int = int(os.getenv("SEE_PORT", "8000"))
 
     # Camera

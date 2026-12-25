@@ -1,4 +1,3 @@
-cd "C:\Users\Vishal\Documents\Codex\2026-07-06\files-mentioned-by-the-user-you\SEE"
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-.\.venv\Scripts\Activate.ps1
-python main.py
+Windows: double-click LAUNCH_SEE_CPS.bat in this folder.
+Linux / WSL: bash LAUNCH_SEE_CPS.sh
+Dashboard: http://localhost:5173

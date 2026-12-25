@@ -27,7 +27,7 @@ function ConnectingScreen({ ready, starting, startError, onStart }) {
     <main className="connecting-screen">
       <div className="panel connecting-card">
         <div className="brand-mark"><Activity size={22} aria-hidden="true" /></div>
-        <h1>SEE Driver Safety</h1>
+        <h1>Intelligent Driver Fatigue Assessment System</h1>
         <p>Hold the steering model straight, then start monitoring.</p>
         <button type="button" className="ui-button control-primary" disabled={!ready || starting} onClick={onStart}>
           {starting ? 'Starting…' : 'Start monitoring'}
@@ -157,7 +157,7 @@ export default function App() {
         </section>
 
         <footer className="dashboard-footer">
-          <span>SEE · Cyber-Physical Driver Safety System</span>
+          <span>Intelligent Driver Fatigue Assessment System</span>
           <span className="metric-val">
             Last sync {data.timestamp ? new Date(data.timestamp * 1000).toLocaleTimeString('en-IN', { hour12: false }) : '--'}
           </span>

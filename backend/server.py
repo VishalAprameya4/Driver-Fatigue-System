@@ -4,7 +4,7 @@ server.py
 FastAPI + WebSocket + MJPEG real-time orchestration server for the SEE CPS System.
 
 Run with:
-    uvicorn server:app --host 0.0.0.0 --port 8000
+    uvicorn server:app --host 127.0.0.1 --port 8000
 """
 
 import asyncio
@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict
 import json
 import logging
+import re
 import threading
 import time
 from typing import Optional
@@ -23,7 +24,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from blackbox import BlackBoxRecorder
 from calibration import DriverCalibrator
 from config import settings
-from emergency import EmergencyManager
+from emergency import EmergencyManager, SosState
 from fusion import DriverRiskState, FusionEngine, FusionInputs
 from hardware_serial import HardwareSerialManager
 from recovery import RecoveryManager
@@ -83,6 +84,8 @@ class CpsOrchestrator:
 
         self._lock = threading.Lock()
         self._lifecycle_lock = threading.Lock()
+        self._sos_cycle_lock = threading.Lock()
+        self._trip_revision = 0
         self._stop_event = threading.Event()
         self._worker_thread: Optional[threading.Thread] = None
         self._latest_state: dict = {}
@@ -155,12 +158,15 @@ class CpsOrchestrator:
             return {"ok": True, "kss": kss, "risk": self.questionnaire_risk}
 
         if action == "acknowledge_recovery":
-            ok, msg = self.recovery.acknowledge()
-            if ok:
-                self.emergency.cancel("Driver verified alert and resumed control")
-                self.demo_sleep_override = False
-                self.blackbox.log_event(msg, "INFO")
-            return {"ok": ok, "message": msg}
+            with self._sos_cycle_lock:
+                if self.vehicle.parking_in_progress or self.emergency.state == SosState.COUNTDOWN:
+                    return {"ok": False, "message": "Wait for safe parking and the pending SOS request"}
+                ok, msg = self.recovery.acknowledge()
+                if ok:
+                    self.emergency.rearm()
+                    self.demo_sleep_override = False
+                    self.blackbox.log_event(msg, "INFO")
+                return {"ok": ok, "message": msg}
 
         if action == "cancel_sos":
             ok = self.emergency.cancel("User pressed Cancel SOS")
@@ -180,7 +186,10 @@ class CpsOrchestrator:
 
         if action == "set_demo_sleep":
             enabled = bool(cmd.get("enabled", False))
-            self.demo_sleep_override = enabled
+            with self._sos_cycle_lock:
+                self.demo_sleep_override = enabled
+                if not enabled:
+                    self.emergency.cancel("Sleep demo stopped", demo_only=True)
             self.blackbox.log_event(
                 "Demo Sleep Simulation ENABLED" if enabled else "Demo Sleep Simulation CLEARED",
                 "CRITICAL" if enabled else "INFO",
@@ -239,24 +248,28 @@ class CpsOrchestrator:
             return {"ok": True, "message": "Emergency configuration saved"}
 
         if action == "reset_trip":
-            self.demo_sleep_override = False
-            self.questionnaire_kss = 3
-            self.questionnaire_risk = 15.0
-            self.serial_mgr.set_virtual_steering(0.0)
-            self.serial_mgr.set_mode("SAFE")
-            self.recovery.reset()
-            self.emergency.reset()
-            self.vehicle.reset()
-            self.temporal = TemporalAnalyzer()
-            if self.calibrator.profile.calibrated:
-                p = self.calibrator.profile
-                self.temporal.apply_calibration(
-                    p.ear_closed_threshold, p.mar_yawn_threshold, p.neutral_yaw, p.neutral_pitch, p.neutral_roll
-                )
-            self.fusion = FusionEngine(camera_fault_timeout_s=settings.camera_fault_timeout_s)
-            self.trip_start = time.time()
-            self.blackbox.start_new_trip()
-            return {"ok": True, "message": "Trip reset cleanly"}
+            with self._sos_cycle_lock:
+                self._trip_revision += 1
+                self.demo_sleep_override = False
+                self.virtual_driver_mode = False
+                self.calibrator.cancel()
+                self.questionnaire_kss = 3
+                self.questionnaire_risk = 15.0
+                self.serial_mgr.set_virtual_steering(0.0)
+                self.serial_mgr.set_mode("SAFE")
+                self.recovery.reset()
+                self.emergency.reset()
+                self.vehicle.reset()
+                self.temporal = TemporalAnalyzer()
+                if self.calibrator.profile.calibrated:
+                    p = self.calibrator.profile
+                    self.temporal.apply_calibration(
+                        p.ear_closed_threshold, p.mar_yawn_threshold, p.neutral_yaw, p.neutral_pitch, p.neutral_roll
+                    )
+                self.fusion = FusionEngine(camera_fault_timeout_s=settings.camera_fault_timeout_s)
+                self.trip_start = time.time()
+                self.blackbox.start_new_trip()
+                return {"ok": True, "message": "Trip and SOS reset"}
 
         return {"ok": False, "message": f"Unknown action: {action}"}
 
@@ -264,9 +277,12 @@ class CpsOrchestrator:
         target_dt = 1.0 / max(5.0, settings.loop_hz)
         prev_ts = time.time()
         fps_ema = settings.loop_hz
+        previous_eye_source = None
 
         while not self._stop_event.is_set():
             t_start = time.time()
+            trip_revision = self._trip_revision
+            demo_sleep = self.demo_sleep_override
             tick_interval = t_start - prev_ts
             dt = max(0.01, min(0.15, tick_interval))
             prev_ts = t_start
@@ -285,7 +301,9 @@ class CpsOrchestrator:
                 camera_open = True
 
             # Optional explicit demo sleep or virtual awake driver overrides
-            if self.demo_sleep_override:
+            eye_source = "camera" if self.vision is not None else "synthetic"
+            if demo_sleep:
+                eye_source = "demo"
                 features.ear = 0.08
                 features.pitch = 0.0
                 features.face_detected = True
@@ -295,6 +313,7 @@ class CpsOrchestrator:
                     from preprocessing import FrameQuality
                     quality = FrameQuality(120.0, 120.0, True, "Demo sleep simulation")
             elif self.virtual_driver_mode and (not camera_open or not features.valid):
+                eye_source = "virtual_driver"
                 features.ear = 0.30
                 features.mar = 0.14
                 features.yaw = 0.0
@@ -324,6 +343,10 @@ class CpsOrchestrator:
                 )
 
             # 3. Temporal Behavioral Analysis
+            if eye_source != previous_eye_source:
+                self.temporal.reset_eye_closure()
+                self.fusion.reset_sleep_assist()
+                previous_eye_source = eye_source
             t_state = self.temporal.update(
                 ear=features.ear,
                 mar=features.mar,
@@ -371,7 +394,7 @@ class CpsOrchestrator:
             # 6. Closed-Loop Recovery State Machine
             rec_status = self.recovery.update(
                 risk_state=fusion_res.state,
-                face_valid=features.valid,
+                face_valid=features.valid and eye_source == "camera",
                 is_eyes_closed=t_state.is_eyes_closed,
                 is_microsleep=t_state.is_microsleep,
                 is_yawning=t_state.is_yawning,
@@ -393,16 +416,26 @@ class CpsOrchestrator:
             )
 
             # 8. Emergency SOS Manager
-            driver_responsive = rec_status.phase in ("NONE", "AWAITING_ACK") or rec_status.sustained_alert_s >= 1.5
-            sos_status = self.emergency.step(
-                persistent_critical_s=fusion_res.persistent_critical_s,
-                parked_safely=veh_state.parked_safely,
-                driver_responsive=driver_responsive,
-                fatigue_score=fusion_res.score,
-                vehicle_speed_kmh=veh_state.speed_kmh,
-                ts=t_start,
-                is_demo=self.demo_sleep_override,
+            driver_responsive = (
+                eye_source == "camera"
+                and features.valid
+                and rec_status.sustained_alert_s >= rec_status.required_alert_s
             )
+            with self._sos_cycle_lock:
+                if trip_revision != self._trip_revision or demo_sleep != self.demo_sleep_override:
+                    continue
+                sos_status = self.emergency.step(
+                    persistent_critical_s=fusion_res.persistent_critical_s if eye_source in ("camera", "demo") else 0.0,
+                    parked_safely=veh_state.parked_safely,
+                    driver_responsive=driver_responsive,
+                    fatigue_score=fusion_res.score,
+                    vehicle_speed_kmh=veh_state.speed_kmh,
+                    ts=t_start,
+                    is_demo=demo_sleep,
+                )
+                if rec_status.can_acknowledge and (veh_state.safe_park_active or sos_status.state == "COUNTDOWN"):
+                    rec_status.can_acknowledge = False
+                    rec_status.message = "Alertness verified. Waiting for safe parking and the pending SOS request."
 
             # 9. Only confirmed sustained sleep sounds the physical buzzer.
             self.serial_mgr.set_mode("CRITICAL" if fusion_res.persistent_critical_s > 0 else "SAFE")
@@ -558,10 +591,13 @@ async def lifespan(_app: FastAPI):
         orchestrator.stop()
 
 
+# Only pages served from this laptop may read the API or send commands.
+LOCAL_ORIGIN = r"https?://(localhost|127\.0\.0\.1)(:\d+)?"
+
 app = FastAPI(title="SEE Cyber-Physical Driver Safety API", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex=LOCAL_ORIGIN,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -622,6 +658,10 @@ def video_feed():
 
 @app.websocket("/ws/telemetry")
 async def websocket_telemetry(ws: WebSocket):
+    origin = ws.headers.get("origin")
+    if origin and not re.fullmatch(LOCAL_ORIGIN, origin):
+        await ws.close(code=1008)
+        return
     await ws.accept()
 
     async def reader():

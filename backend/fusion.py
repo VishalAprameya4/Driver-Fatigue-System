@@ -88,6 +88,7 @@ ESCALATE_DWELL_S = 2.5
 DEESCALATE_DWELL_S = 6.0
 SLEEP_ASSIST_S = 2.0
 SLEEP_EMERGENCY_S = 5.0
+SLEEP_FACE_LOST_S = 5.0
 
 
 class FusionEngine:
@@ -97,9 +98,14 @@ class FusionEngine:
         self._pending_state: Optional[DriverRiskState] = None
         self._pending_since: Optional[float] = None
         self._sleep_assist = False
+        self._last_closure_s = 0.0
         self._camera_bad_since: Optional[float] = None
         self._ir_disagree_since: Optional[float] = None
         self._no_driver_since: Optional[float] = None
+
+    def reset_sleep_assist(self) -> None:
+        self._sleep_assist = False
+        self._last_closure_s = 0.0
 
     def _compute_subscores(self, inp: FusionInputs) -> tuple[dict[str, float], dict[str, tuple[float, str]]]:
         perclos_score = min(100.0, inp.perclos * 2.2)
@@ -184,7 +190,15 @@ class FusionEngine:
                 alert_messages=[f"DEGRADED MODE: {inp.camera_fault_reason or 'Camera signal lost'}"],
             )
 
-        if not driver_present:
+        # A driver who slumps out of view after confirmed eye closure is still
+        # asleep, not absent. Only a tracked face with open eyes clears this.
+        sleep_face_lost = (
+            self._sleep_assist
+            and not inp.face_valid
+            and inp.face_lost_duration_s >= SLEEP_FACE_LOST_S
+        )
+
+        if not driver_present and not sleep_face_lost:
             self._no_driver_since = self._no_driver_since or now
             if (now - self._no_driver_since) >= 2.5 or self.current_state == DriverRiskState.NO_DRIVER:
                 self.current_state = DriverRiskState.NO_DRIVER
@@ -243,6 +257,9 @@ class FusionEngine:
         closure_s = inp.eye_closed_duration_s if inp.face_valid and inp.is_eyes_closed else 0.0
         if inp.face_valid:
             self._sleep_assist = inp.is_eyes_closed and (self._sleep_assist or closure_s >= SLEEP_ASSIST_S)
+            self._last_closure_s = closure_s
+        elif sleep_face_lost:
+            closure_s = self._last_closure_s + inp.face_lost_duration_s
         sustained_sleep = closure_s >= SLEEP_EMERGENCY_S
         head_nod_critical = inp.face_valid and not inp.is_eyes_closed and inp.is_drowsy_head_nod and composite >= 35.0
 
@@ -256,7 +273,7 @@ class FusionEngine:
             self.current_state = DriverRiskState.DEGRADED if serial_fault or mpu_fault else DriverRiskState.CAUTION
             self._pending_state = None
             if self._sleep_assist:
-                alerts.insert(0, "Autopilot · open your eyes to resume steering")
+                alerts.insert(0, "Autopilot · centering in a safe lane")
         else:
             target = self._score_to_state(composite)
             if (serial_fault or mpu_fault) and target in (DriverRiskState.SAFE, DriverRiskState.CAUTION):

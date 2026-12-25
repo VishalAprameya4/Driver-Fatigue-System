@@ -15,8 +15,6 @@ Coordinate convention:
 
 from dataclasses import dataclass, field, asdict
 from enum import Enum
-import math
-from typing import Optional
 
 from fusion import DriverRiskState
 
@@ -24,6 +22,12 @@ from fusion import DriverRiskState
 LANE_CENTERS = [-3.6, 0.0, 3.6, 7.4]
 ROAD_LEFT_EDGE = -5.1
 ROAD_RIGHT_EDGE = 8.4
+MANUAL_RIGHT_LIMIT = LANE_CENTERS[2] + 1.45
+# Conservative envelopes for the rendered models, including ego heading and mirrors.
+VEHICLE_SIDE_GAP_M = 2.9
+EGO_HALF_LENGTH_M = 3.0
+NPC_HALF_LENGTH_M = {"sedan": 2.6, "suv": 2.6, "truck": 3.4}
+BUMPER_GAP_M = 0.6
 
 
 class ControlMode(str, Enum):
@@ -48,6 +52,14 @@ class NpcVehicle:
     vehicle_type: str     # "sedan", "suv", "truck"
     color: str
     braking: bool = False
+    cruise_speed_kmh: float = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self.cruise_speed_kmh = self.speed_kmh
+
+    @property
+    def half_length(self) -> float:
+        return NPC_HALF_LENGTH_M[self.vehicle_type]
 
 
 @dataclass
@@ -98,7 +110,13 @@ class HighwayVehicleSimulator:
         self.control_mode = ControlMode.MANUAL
         self.parked_safely = False
         self._safe_park_latched = False
+        self._sleep_centering = False
+        self._sleep_lane = None
         self.npcs = self._initial_traffic()
+
+    @property
+    def parking_in_progress(self) -> bool:
+        return self._safe_park_latched and not self.parked_safely
 
     @staticmethod
     def _initial_traffic() -> list[NpcVehicle]:
@@ -115,19 +133,17 @@ class HighwayVehicleSimulator:
         if scenario == "right_lane_blocker":
             self.npcs = [n for n in self.npcs if n.id != "npc-blocker"]
             # Spawn beside ego in Lane 2; matches speed until Safe-Park begins, then pulls ahead past +18m
-            self.npcs.append(
-                NpcVehicle("npc-blocker", 2, LANE_CENTERS[2], -5.0, max(36.0, self.ego_speed_kmh), "truck", "#F97316")
-            )
+            self._spawn_npc(NpcVehicle("npc-blocker", 2, LANE_CENTERS[2], -5.0, max(36.0, self.ego_speed_kmh), "truck", "#F97316"), direction=-1)
             return "Spawned right-lane blocker truck in Lane 3"
         if scenario == "slow_ahead":
             self.npcs = [n for n in self.npcs if n.id != "npc-slow"]
             lane = self._nearest_driving_lane(self.ego_x)
-            self.npcs.append(
-                NpcVehicle("npc-slow", lane, LANE_CENTERS[lane], 38.0, 26.0, "truck", "#EF4444", braking=True)
-            )
-            return "Spawned slow truck 38m ahead for Forward AEB test"
+            self._spawn_npc(NpcVehicle("npc-slow", lane, LANE_CENTERS[lane], 38.0, 26.0, "truck", "#EF4444", braking=True))
+            return "Spawned slow truck ahead for Forward AEB test"
         if scenario == "clear_traffic":
-            self.npcs = self._initial_traffic()
+            self.npcs = []
+            for npc in self._initial_traffic():
+                self._spawn_npc(npc, direction=1 if npc.rel_z > 0 else -1)
             return "Traffic reset to normal density"
         return "Unknown scenario"
 
@@ -158,41 +174,85 @@ class HighwayVehicleSimulator:
     def _front_ego_clearance(self) -> float:
         front_min = 120.0
         for npc in self.npcs:
-            if abs(npc.x - self.ego_x) < 1.9 and npc.rel_z > 0.0:
+            if abs(npc.x - self.ego_x) < VEHICLE_SIDE_GAP_M and npc.rel_z > 0.0:
                 front_min = min(front_min, npc.rel_z)
         return round(front_min, 1)
 
-    def _step_traffic(self, dt: float) -> None:
-        ego_mps = self.ego_speed_kmh / 3.6
+    def _spawn_npc(self, npc: NpcVehicle, *, direction: int = 1) -> None:
+        occupants = [(self.ego_x, 0.0, EGO_HALF_LENGTH_M)]
+        occupants.extend((other.x, other.rel_z, other.half_length) for other in self.npcs)
+        for x, z, half_length in sorted(occupants, key=lambda occupant: occupant[1] * direction):
+            gap = npc.half_length + half_length + BUMPER_GAP_M
+            if abs(x - npc.x) < VEHICLE_SIDE_GAP_M and abs(npc.rel_z - z) < gap:
+                npc.rel_z = z + direction * gap
+        self.npcs.append(npc)
+
+    def _can_steer_to(self, x: float, dt: float) -> bool:
+        ego_travel = self.ego_speed_kmh * dt / 3.6
         for npc in self.npcs:
-            # Blocker truck stays alongside ego during normal cruise, then drives through at 38 km/h
-            # once Safe-Park starts so the radar visibly yields for ~3s before the gap opens.
-            if npc.id == "npc-blocker":
-                if not self._safe_park_latched:
-                    npc.speed_kmh = max(38.0, self.ego_speed_kmh)
-                else:
-                    npc.speed_kmh = 38.0
+            # Steering away from a car alongside must remain possible.
+            if abs(npc.x - x) >= min(VEHICLE_SIDE_GAP_M, abs(npc.x - self.ego_x)):
+                continue
+            gap = EGO_HALF_LENGTH_M + npc.half_length + BUMPER_GAP_M
+            projected = npc.rel_z + npc.speed_kmh * dt / 3.6 - ego_travel
+            if min(npc.rel_z, projected) < gap and max(npc.rel_z, projected) > -gap:
+                return False
+        return True
 
-            npc_mps = npc.speed_kmh / 3.6
-            npc.rel_z += (npc_mps - ego_mps) * dt
-
-            # Keep NPCs spacing naturally from ahead NPC in same lane
-            npc.braking = False
-            for other in self.npcs:
-                if other.id == npc.id or abs(other.x - npc.x) > 1.8:
-                    continue
-                gap = other.rel_z - npc.rel_z
-                if 0.0 < gap < 22.0 and npc.speed_kmh > other.speed_kmh:
-                    npc.speed_kmh = max(35.0, npc.speed_kmh - 18.0 * dt)
-                    npc.braking = True
-
-            # Recycle far-behind or far-ahead NPCs smoothly
-            if npc.rel_z < -55.0:
-                npc.rel_z = 145.0
+    def _step_traffic(self, dt: float, previous_ego_x: float) -> bool:
+        # Advance front to back in the old ego coordinate frame. A following
+        # vehicle can use only the road its leader actually leaves clear.
+        order = sorted([*self.npcs, None], key=lambda npc: 0.0 if npc is None else npc.rel_z, reverse=True)
+        leaders = []
+        ego_travel = 0.0
+        ego_blocked = False
+        for npc in order:
+            if npc is None:
+                x, previous, half_length = self.ego_x, 0.0, EGO_HALF_LENGTH_M
+                speed = self.ego_speed_kmh
+            else:
+                x, previous, half_length = npc.x, npc.rel_z, npc.half_length
+                cruise = npc.cruise_speed_kmh
                 if npc.id == "npc-blocker":
-                    npc.speed_kmh = 72.0
-            elif npc.rel_z > 160.0:
-                npc.rel_z = -48.0
+                    cruise = 38.0 if self._safe_park_latched else max(38.0, self.ego_speed_kmh)
+                speed = max(cruise, npc.speed_kmh - 18.0 * dt) if npc.speed_kmh > cruise else min(cruise, npc.speed_kmh + 12.0 * dt)
+            intended = previous + speed * dt / 3.6
+            limit = min(
+                (z - half_length - leader_half - BUMPER_GAP_M
+                 for leader_x, z, leader_half, leader_is_ego in leaders
+                 if abs(x - leader_x) < VEHICLE_SIDE_GAP_M
+                 or (npc is None and abs(previous_ego_x - leader_x) < VEHICLE_SIDE_GAP_M)
+                 or (leader_is_ego and abs(x - previous_ego_x) < VEHICLE_SIDE_GAP_M)),
+                default=intended,
+            )
+            position = max(previous, min(intended, limit))
+            actual_speed = (position - previous) * 3.6 / dt
+            blocked = position < intended - 1e-6
+            leaders.append((x, position, half_length, npc is None))
+            if npc is None:
+                ego_travel = position
+                ego_blocked = blocked
+                self.ego_speed_kmh = actual_speed
+            else:
+                npc.rel_z = position
+                npc.braking = blocked or actual_speed < npc.speed_kmh - 1e-6
+                npc.speed_kmh = actual_speed
+
+        self.ego_distance_m += ego_travel
+        recycling = []
+        for npc in self.npcs:
+            npc.rel_z -= ego_travel
+            if npc.rel_z < -55.0 or npc.rel_z > 160.0:
+                recycling.append(npc)
+
+        for npc in recycling:
+            self.npcs.remove(npc)
+        for npc in recycling:
+            ahead = npc.rel_z < -55.0
+            npc.rel_z = 145.0 if ahead else -48.0
+            npc.speed_kmh = npc.cruise_speed_kmh
+            self._spawn_npc(npc, direction=1 if ahead else -1)
+        return ego_blocked
 
     def step(
         self,
@@ -217,6 +277,16 @@ class HighwayVehicleSimulator:
         # Trigger safe parking if full sleep / persistent critical fatigue
         if risk_state == DriverRiskState.CRITICAL and persistent_critical_s >= 2.0:
             self._safe_park_latched = True
+            self._sleep_centering = False
+            self._sleep_lane = None
+        elif sleep_assist and not self._safe_park_latched:
+            self._sleep_centering = True
+        elif self._sleep_lane is not None and (
+            abs(self.ego_x - LANE_CENTERS[self._sleep_lane]) <= 0.15
+            and abs(self.ego_heading_deg) <= 3.0
+        ):
+            self._sleep_centering = False
+            self._sleep_lane = None
 
         # Determine high-level control mode
         lka_active = False
@@ -284,12 +354,24 @@ class HighwayVehicleSimulator:
                 dest_label = "Emergency Shoulder" if next_lane == 3 else f"Right Lane {next_lane + 1}"
                 safe_park_status = f"Gap clear — merging to {dest_label}"
 
-        elif sleep_assist:
+        elif self._sleep_centering:
             self.control_mode = ControlMode.SLEEP_ASSIST
             target_speed = self.warning_speed_cap_kmh
-            target_lane = min(2, current_lane)
-            lat_err = LANE_CENTERS[target_lane] - self.ego_x
-            effective_steer = max(-0.6, min(0.6, lat_err * 0.45))
+            safe_lanes = [lane for lane in range(3) if self._lane_clearances(lane)[2]]
+            # Keep a safe target through the maneuver instead of switching at a lane divider.
+            if self._sleep_lane not in safe_lanes:
+                self._sleep_lane = min(
+                    safe_lanes, key=lambda lane: abs(self.ego_x - LANE_CENTERS[lane]), default=None,
+                )
+            if self._sleep_lane is None:
+                effective_steer = 0.0
+                target_speed = min(target_speed, 24.0)
+                safe_park_status = "Autopilot waiting for a safe lane gap"
+            else:
+                target_lane = self._sleep_lane
+                lat_err = LANE_CENTERS[target_lane] - self.ego_x
+                effective_steer = max(-0.6, min(0.6, lat_err * 0.45))
+                safe_park_status = f"Autopilot centering in lane {target_lane + 1}"
             lka_active = True
 
         elif risk_state == DriverRiskState.CRITICAL:
@@ -332,7 +414,10 @@ class HighwayVehicleSimulator:
             target_speed = self.cruise_speed_kmh
             effective_steer = steer_in
             # Keep shoulder off-limits in normal manual driving unless already merging out
-            if self.ego_x > LANE_CENTERS[2] + 1.2 and effective_steer > 0:
+            if self.ego_x > MANUAL_RIGHT_LIMIT:
+                # Released on the shoulder: glide back to the driving lanes.
+                effective_steer = min(effective_steer, -0.5)
+            elif self.ego_x > LANE_CENTERS[2] + 1.2 and effective_steer > 0:
                 effective_steer = -0.15
 
         # ── Continuous Forward Collision Avoidance (AEB) ──
@@ -359,18 +444,20 @@ class HighwayVehicleSimulator:
         # ── Lateral & Heading Kinematics ──
         speed_factor = min(1.0, max(0.0, self.ego_speed_kmh / 35.0))
         lateral_rate_mps = 3.2
-        self.ego_x += effective_steer * lateral_rate_mps * speed_factor * dt
-
-        max_x = ROAD_RIGHT_EDGE if (self._safe_park_latched or self.parked_safely) else (LANE_CENTERS[2] + 1.45)
-        self.ego_x = max(ROAD_LEFT_EDGE, min(max_x, self.ego_x))
+        max_x = ROAD_RIGHT_EDGE if (self._safe_park_latched or self.parked_safely) else max(MANUAL_RIGHT_LIMIT, self.ego_x)
+        previous_ego_x = self.ego_x
+        proposed_x = max(ROAD_LEFT_EDGE, min(max_x, self.ego_x + effective_steer * lateral_rate_mps * speed_factor * dt))
+        if self._can_steer_to(proposed_x, dt):
+            self.ego_x = proposed_x
+        else:
+            effective_steer = 0.0
 
         target_heading = effective_steer * 14.0 * speed_factor
         self.ego_heading_deg += (target_heading - self.ego_heading_deg) * min(1.0, 8.0 * dt)
         self.steering_wheel_deg = round(effective_steer * 140.0, 1)
-        self.ego_distance_m += (self.ego_speed_kmh / 3.6) * dt
-
-        # Step NPC traffic
-        self._step_traffic(dt)
+        if self._step_traffic(dt, previous_ego_x):
+            aeb_active = True
+            brake_lights = True
 
         # Report radar clearances to adjacent right lane
         adj_lane = min(3, current_lane + 1)
@@ -392,7 +479,7 @@ class HighwayVehicleSimulator:
             right_blinker=right_blinker,
             lka_active=lka_active,
             aeb_active=aeb_active,
-            safe_park_active=self._safe_park_latched and not self.parked_safely,
+            safe_park_active=self.parking_in_progress,
             safe_park_status=safe_park_status,
             parked_safely=self.parked_safely,
             front_clearance_m=front_clear,

@@ -57,7 +57,7 @@ export default function Header({
       <aside className="dashboard-rail">
         <a className="dashboard-brand" href="#overview">
           <div className="brand-mark"><Activity size={23} /></div>
-          <span><strong>SEE <small>CPS</small></strong><span>Driver Safety System</span></span>
+          <strong>Driver Fatigue</strong>
         </a>
 
         <nav className="rail-group" aria-label="Dashboard">
@@ -95,7 +95,7 @@ export default function Header({
 
       <header className="dashboard-top">
         <div>
-          <h1>Driver safety</h1>
+          <h1>Intelligent Driver Fatigue Assessment System</h1>
         </div>
         <div className="session-toolbar">
           <div className="session-times">

@@ -130,6 +130,8 @@ class EmergencyManager:
         self.state = SosState.IDLE
         self._countdown_started_at = 0.0
         self._countdown_is_demo = False
+        self._rearmed = False
+        self._manual_test_open = False
         self._aborted_cooldown_until = 0.0
         self.incident_id: Optional[str] = None
         self.dispatched_at_iso: Optional[str] = None
@@ -145,6 +147,8 @@ class EmergencyManager:
             self.state = SosState.IDLE
             self._countdown_started_at = 0.0
             self._countdown_is_demo = False
+            self._rearmed = False
+            self._manual_test_open = False
             self._aborted_cooldown_until = 0.0
             self.incident_id = None
             self.dispatched_at_iso = None
@@ -155,6 +159,12 @@ class EmergencyManager:
             self._dispatched_location = None
             self._dispatch_token = None
             self.dispatch_log.clear()
+
+    def rearm(self) -> None:
+        """Let a new episode start its own SOS while the last notice stays visible."""
+        with self._lock:
+            if self.state == SosState.DISPATCHED:
+                self._rearmed = True
 
     def update_location(
         self, lat: Optional[float], lon: Optional[float], label: Optional[str] = None,
@@ -311,18 +321,23 @@ class EmergencyManager:
             self._trigger_dispatch_locked(
                 fatigue_score=85.0, speed_kmh=0.0, parked_safely=True, is_test=True, contact_only=contact_only
             )
+            self._manual_test_open = True
             return {
                 "ok": True,
                 "message": "Test SOS started. See the call status for each recipient.",
             }
 
-    def cancel(self, reason: str = "Driver cancelled / verified response", ts: Optional[float] = None) -> bool:
+    def cancel(self, reason: str = "Driver cancelled / verified response", ts: Optional[float] = None, *, demo_only: bool = False) -> bool:
         now = ts if ts is not None else time.time()
         with self._lock:
+            if demo_only and (self.state != SosState.COUNTDOWN or not self._countdown_is_demo):
+                return False
             if self.state in (SosState.COUNTDOWN, SosState.DISPATCHED):
+                previous_state = self.state
                 self.state = SosState.ABORTED
                 self._aborted_cooldown_until = now + 8.0
-                self.dispatch_log.append(f"[{self._utc_hms()}] SOS aborted: {reason}")
+                action = "SOS notice closed" if previous_state == SosState.DISPATCHED else "SOS aborted"
+                self.dispatch_log.append(f"[{self._utc_hms()}] {action}: {reason}")
                 return True
             return False
 
@@ -344,9 +359,17 @@ class EmergencyManager:
                 self.state = SosState.IDLE
 
             # Trigger countdown only on persistent unresponsiveness (never brief blinks)
-            if self.state == SosState.IDLE and not driver_responsive:
+            # A manual test notice must not block the SOS for a later sleep episode.
+            if self._manual_test_open and self.state == SosState.DISPATCHED and persistent_critical_s <= 0.0:
+                self._rearmed = True
+            can_start = self.state == SosState.IDLE or (
+                self.state == SosState.DISPATCHED and self._rearmed and now >= self._aborted_cooldown_until
+            )
+            if can_start and not driver_responsive:
                 if persistent_critical_s >= self.unresponsive_trigger_s or (parked_safely and persistent_critical_s >= 2.0):
                     self.state = SosState.COUNTDOWN
+                    self._rearmed = False
+                    self._manual_test_open = False
                     self._countdown_started_at = now
                     self._countdown_is_demo = is_demo
                     prefix = "DEMO" if is_demo else "SOS"
@@ -356,16 +379,11 @@ class EmergencyManager:
                         f"({persistent_critical_s:.1f}s). SOS countdown started ({self.countdown_s:g}s)."
                     )
 
-            if self.state == SosState.COUNTDOWN and driver_responsive:
-                self.state = SosState.ABORTED
-                self._aborted_cooldown_until = now + 8.0
-                self.dispatch_log.append(f"[{self._utc_hms()}] SOS aborted: driver response detected")
-
             remaining = 0.0
             if self.state == SosState.COUNTDOWN:
                 elapsed = now - self._countdown_started_at
                 remaining = max(0.0, self.countdown_s - elapsed)
-                if remaining <= 0.0:
+                if remaining <= 0.0 and parked_safely:
                     self._trigger_dispatch_locked(
                         fatigue_score, vehicle_speed_kmh, parked_safely, is_test=self._countdown_is_demo
                     )
